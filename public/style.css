@@ -306,3 +306,23 @@ button, a, .menu-tile, .cat { touch-action: manipulation; -webkit-tap-highlight-
   body.paper-58 #print-area .ticket .t-type { font-size: 15px; }
   body.paper-58 #print-area .ticket .t-line { font-size: 15px; }
 }
+
+/* ---------- ผังโต๊ะ ---------- */
+.pane-seg { width: auto; }
+.pane-seg button { padding: 8px 16px; }
+.table-map { display: grid; gap: 14px; max-width: 640px; }
+.table-tile { display: grid; gap: 4px; align-content: center; justify-items: center; min-height: 118px; padding: 12px;
+  border-radius: 16px; border: 2px solid var(--border); background: var(--surface); box-shadow: var(--shadow); text-align: center; }
+.table-tile .tt-name { font-size: 22px; font-weight: 700; }
+.table-tile .tt-total { font-size: 18px; font-weight: 700; }
+.table-tile .tt-meta { font-size: 14px; color: var(--muted); }
+.table-tile.busy { background: #b8462e; border-color: #b8462e; color: #fff; }
+.table-tile.busy .tt-meta { color: rgba(255,255,255,.85); }
+.table-tile.long { box-shadow: 0 0 0 3px #f2b705; }  /* นั่งเกิน 90 นาที */
+.table-tile.selected { outline: 4px solid var(--primary); outline-offset: 2px; }
+.sent-head { font-size: 13px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
+.sent-head.new { color: var(--primary); }
+.sent-line { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; padding: 3px 0; color: var(--muted); }
+.tb-preview { display: grid; gap: 6px; max-width: 320px; margin: 4px auto; }
+.tb-cell { border: 1.5px solid var(--border); border-radius: 8px; padding: 8px 4px; text-align: center; font-size: 13px; background: var(--surface-2); }
+@media (hover: none) { .table-tile:hover { border-color: var(--border); } .table-tile.busy:hover { border-color: #b8462e; } }

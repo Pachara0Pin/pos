@@ -1,8 +1,8 @@
 // ===== ชั้นเชื่อมต่อ Supabase =====
 // หน้าเว็บเรียก api('/menu') ฯลฯ เหมือนเดิม แต่ไฟล์นี้แปลงเป็นการเรียก Supabase โดยตรง
 // ความปลอดภัยอยู่ที่ฐานข้อมูล (Row Level Security + ฟังก์ชันใน Postgres) ไม่ใช่ที่ไฟล์นี้
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { promptPayPayload, normalizePromptPayId } from './promptpay.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612071917';
+import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612071917';
 
 const EMAIL_DOMAIN = 'pos.local';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -223,9 +223,54 @@ const routes = [
   ['POST', /^\/orders$/, (_, b, opts) => run(sb.rpc('checkout', { p: b }), { timeout: opts.timeout || 30000 })],
   ['POST', /^\/orders\/(\d+)\/void$/, ([id]) => run(sb.rpc('void_order', { p_id: Number(id) }))],
 
+  // ---- ผังโต๊ะ + บิลค้างที่โต๊ะ ----
+  // รายการโต๊ะพร้อมสถานะ (บิลเปิด: ยอด จำนวนรายการ เวลาเปิด)
+  ['GET', /^\/tables$/, async () => {
+    const [tables, open] = await Promise.all([
+      read(() => sb.from('dining_tables').select('*').order('pos_col').order('pos_row')),
+      read(() => sb.from('orders').select('id, order_no, table_id, total, opened_at, staff_name, items:order_items(qty)').eq('status', 'open')),
+    ]);
+    const byTable = new Map(open.map((o) => [o.table_id, o]));
+    return tables.map((t) => {
+      const o = byTable.get(t.id);
+      return { ...t, bill: o ? { id: o.id, order_no: o.order_no, total: o.total, opened_at: o.opened_at, staff_name: o.staff_name, qty: o.items.reduce((s, i) => s + i.qty, 0) } : null };
+    });
+  }],
+  ['POST', /^\/tables$/, (_, b) => run(sb.from('dining_tables').insert({ ...validateTable(b), created_at: bkkNow() }).select().single(),
+    { messages: { 23505: 'มีโต๊ะชื่อนี้แล้ว' } })],
+  ['PUT', /^\/tables\/(\d+)$/, ([id], b) => run(sb.from('dining_tables').update(validateTable(b, { partial: true })).eq('id', id).select().single(),
+    { messages: { 23505: 'มีโต๊ะชื่อนี้แล้ว', PGRST116: 'ไม่พบโต๊ะ' } })],
+  ['DELETE', /^\/tables\/(\d+)$/, async ([id]) => { await run(sb.from('dining_tables').delete().eq('id', id)); return { ok: true }; }],
+  // บิลที่เปิดอยู่ของโต๊ะ (null = โต๊ะว่าง)
+  ['GET', /^\/tables\/(\d+)\/bill$/, async ([id]) => {
+    const o = await read(() => sb.from('orders').select('*, items:order_items(*)').eq('table_id', id).eq('status', 'open').maybeSingle());
+    return o ? sortItems(o) : null;
+  }],
+  // สั่งเข้าโต๊ะ + ส่งครัว (batch_id ส่งซ้ำได้ ไม่เพิ่มรายการซ้ำ)
+  ['POST', /^\/tables\/(\d+)\/add$/, ([id], b, opts) => run(sb.rpc('add_to_table', { p: { ...b, table_id: Number(id) } }), { timeout: opts.timeout || 30000 })],
+  // เช็คบิลโต๊ะ (เรียกซ้ำหลังจ่ายแล้ว = ได้บิลเดิม)
+  ['POST', /^\/orders\/(\d+)\/pay$/, ([id], b, opts) => run(sb.rpc('pay_table', { p: { ...b, order_id: Number(id) } }), { timeout: opts.timeout || 30000 })],
+
   ['GET', /^\/reports\/daily\?date=(\d{4}-\d{2}-\d{2})$/, async ([date]) => ({ date, ...(await read(() => sb.rpc('sales_summary', { p_prefix: date }))) })],
   ['GET', /^\/reports\/monthly\?month=(\d{4}-\d{2})$/, async ([month]) => ({ month, ...(await read(() => sb.rpc('sales_summary', { p_prefix: month }))) })],
 ];
+
+function validateTable(b, { partial = false } = {}) {
+  const row = {};
+  if ('name' in b || !partial) {
+    const name = String(b.name || '').trim().slice(0, 30);
+    if (!name) throw httpError('กรุณาใส่ชื่อโต๊ะ');
+    row.name = name;
+  }
+  for (const [key, max] of [['pos_col', 12], ['pos_row', 30]]) {
+    if (key in b) {
+      const v = Number(b[key]);
+      if (!Number.isInteger(v) || v < 1 || v > max) throw httpError('ตำแหน่งโต๊ะไม่ถูกต้อง');
+      row[key] = v;
+    }
+  }
+  return row;
+}
 
 function kitchenName(b) {
   const name = String(b?.name || '').trim().slice(0, 50);

@@ -1,9 +1,9 @@
 // ===== ระบบ POS ร้านอาหาร (frontend) =====
-import { backend, watchKitchenTickets } from './backend.js';
+import { backend, watchKitchenTickets } from './backend.js?v=202612071917';
 import {
   printerSettings, printerStatus, onPrinterChange, directMode, directReady, autoReconnect, printDocs,
   connectBluetooth, connectUsb, disconnectPrinter, renderDoc, support as printerSupport,
-} from './printer.js';
+} from './printer.js?v=202612071917';
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
@@ -17,6 +17,10 @@ const state = {
   cart: [], // { menu_item_id, name, price, qty, note }
   orderType: 'dine_in',
   tableNo: '',
+  posPane: 'menu',   // 'menu' | 'tables'
+  tables: [],        // ผังโต๊ะ + สถานะบิล
+  table: null,       // โต๊ะที่เลือกอยู่ { id, name }
+  tableBill: null,   // บิลที่เปิดอยู่ของโต๊ะที่เลือก (null = ยังไม่มี)
   discount: 0,
   category: 'ทั้งหมด',
   search: '',
@@ -27,6 +31,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const baht = (n) => '฿' + Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// ชื่อโต๊ะจากผังมีคำว่า "โต๊ะ" อยู่แล้ว (เช่น "โต๊ะ 3"); เลขโต๊ะแบบเก่า ("5") เติมให้
+const tableLabel = (no) => (/^\s*โต๊ะ/.test(String(no)) ? String(no) : `โต๊ะ ${no}`);
 const ORDER_TYPE = { dine_in: 'ทานที่ร้าน', takeaway: 'กลับบ้าน' };
 const PAY = { cash: 'เงินสด', qr: 'สแกน QR' };
 
@@ -271,16 +277,30 @@ const cartTotal = () => round2(Math.max(cartSubtotal() - Math.min(state.discount
 async function renderPOS(view) {
   view.innerHTML = `<div class="pos">
     <section class="pos-menu">
-      <div class="row" style="margin-bottom:12px"><input class="input" id="menu-search" placeholder="ค้นหาเมนู..." value="${esc(state.search)}" style="max-width:320px"></div>
-      <div class="cats" id="cats"></div>
-      <div class="menu-grid" id="menu-grid"><div class="muted">กำลังโหลด...</div></div>
+      <div class="row" style="margin-bottom:12px">
+        <div class="seg pane-seg"><button data-pane="menu">🍽 เมนู</button><button data-pane="tables">🪑 ผังโต๊ะ <span id="busy-count"></span></button></div>
+        <input class="input" id="menu-search" placeholder="ค้นหาเมนู..." value="${esc(state.search)}" style="max-width:260px">
+        <span class="spacer"></span>
+        ${state.user.role === 'admin' ? '<button class="btn sm" id="edit-tables" hidden>✏ จัดการโต๊ะ</button>' : ''}
+      </div>
+      <div id="pane-menu"><div class="cats" id="cats"></div>
+        <div class="menu-grid" id="menu-grid"><div class="muted">กำลังโหลด...</div></div></div>
+      <div id="pane-tables" hidden><div class="table-map" id="table-map"><div class="muted">กำลังโหลด...</div></div></div>
     </section>
     <aside class="cart" id="cart"></aside>
   </div>`;
   view.querySelector('#menu-search').oninput = (e) => { state.search = e.target.value; drawMenu(); };
+  view.querySelectorAll('[data-pane]').forEach((b) => (b.onclick = () => setPane(b.dataset.pane)));
+  view.querySelector('#edit-tables')?.addEventListener('click', tablesModal);
+  setPane(state.posPane);
   drawCart();
+  // อัปเดตสถานะโต๊ะเป็นระยะ (หลายเครื่องเห็นตรงกัน)
+  const timer = setInterval(() => { if (document.visibilityState === 'visible') refreshTables(); }, 15000);
+  onLeaveView(() => clearInterval(timer));
+  refreshTables();
+  if (state.table) refreshTableBill();
   try {
-    [state.menu, state.accounts] = await Promise.all([api('/menu'), api('/payment-accounts')]);
+    [state.menu, state.accounts, state.kitchens] = await Promise.all([api('/menu'), api('/payment-accounts'), api('/kitchens').catch(() => [])]);
     if (state.user.role === 'admin') state.accounts = state.accounts.filter((a) => a.active);
     state.menu = state.menu.filter((m) => m.available);
     // ลบรายการในตะกร้าที่ไม่มีขายแล้ว และอัปเดตราคา
@@ -288,6 +308,145 @@ async function renderPOS(view) {
       .map((l) => { const m = state.menu.find((x) => x.id === l.menu_item_id); return { ...l, name: m.name, price: m.price }; });
     drawMenu(); drawCart();
   } catch (e) { fail(e); }
+}
+
+// ---------- ผังโต๊ะ ----------
+function setPane(pane) {
+  state.posPane = pane;
+  document.querySelectorAll('[data-pane]').forEach((b) => b.classList.toggle('active', b.dataset.pane === pane));
+  const menu = document.getElementById('pane-menu');
+  if (!menu) return;
+  menu.hidden = pane !== 'menu';
+  document.getElementById('pane-tables').hidden = pane !== 'tables';
+  document.getElementById('menu-search').hidden = pane !== 'menu';
+  const edit = document.getElementById('edit-tables');
+  if (edit) edit.hidden = pane !== 'tables';
+  if (pane === 'tables') refreshTables();
+}
+
+const minutesSince = (iso) => (iso ? Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000)) : 0);
+const fmtDuration = (min) => (min < 60 ? `${min} นาที` : `${Math.floor(min / 60)} ชม. ${min % 60} นาที`);
+
+async function refreshTables() {
+  try { state.tables = await api('/tables'); } catch { return; }
+  drawTableMap();
+  // บิลของโต๊ะที่เลือกถูกปิด/ยกเลิกจากเครื่องอื่น
+  if (state.table) {
+    const t = state.tables.find((x) => x.id === state.table.id);
+    if (!t) { state.table = null; state.tableBill = null; drawCart(); }
+    else if ((t.bill?.id || null) !== (state.tableBill?.id || null) || (t.bill && t.bill.total !== state.tableBill?.total)) refreshTableBill();
+  }
+}
+
+function drawTableMap() {
+  const busy = state.tables.filter((t) => t.bill).length;
+  const bc = document.getElementById('busy-count');
+  if (bc) bc.textContent = busy ? `(${busy})` : '';
+  const map = document.getElementById('table-map');
+  if (!map) return;
+  if (!state.tables.length) { map.innerHTML = '<div class="muted">ยังไม่มีโต๊ะ' + (state.user.role === 'admin' ? ' — กด "จัดการโต๊ะ" เพื่อเพิ่ม' : '') + '</div>'; return; }
+  const cols = Math.max(...state.tables.map((t) => t.pos_col));
+  map.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  map.innerHTML = state.tables.map((t) => {
+    const b = t.bill;
+    const min = b ? minutesSince(b.opened_at) : 0;
+    return `<button class="table-tile ${b ? 'busy' : ''} ${state.table?.id === t.id ? 'selected' : ''} ${min >= 90 ? 'long' : ''}"
+        style="grid-column:${t.pos_col};grid-row:${t.pos_row}" data-table="${t.id}">
+      <span class="tt-name">${esc(t.name)}</span>
+      ${b ? `<span class="tt-total num">${baht(b.total)}</span><span class="tt-meta">${b.qty} รายการ · ${fmtDuration(min)}</span>`
+        : '<span class="tt-meta">ว่าง</span>'}
+    </button>`;
+  }).join('');
+  map.querySelectorAll('[data-table]').forEach((el) => (el.onclick = () => selectTable(Number(el.dataset.table))));
+}
+
+async function selectTable(id) {
+  const t = state.tables.find((x) => x.id === id);
+  if (!t) return;
+  if (state.table?.id !== id && state.cart.length && !(await confirmBox(`ย้ายรายการที่ยังไม่ส่งครัว (${state.cart.length} รายการ) ไป ${t.name}?`, 'ย้าย'))) return;
+  state.table = { id: t.id, name: t.name };
+  state.tableBill = null;
+  state.orderType = 'dine_in';
+  state.discount = 0;
+  setPane('menu');
+  drawTableMap();
+  drawCart();
+  refreshTableBill();
+}
+
+async function refreshTableBill() {
+  if (!state.table) return;
+  const id = state.table.id;
+  try {
+    const bill = await api(`/tables/${id}/bill`);
+    if (state.table?.id !== id) return;
+    state.tableBill = bill;
+    drawCart();
+  } catch (e) { fail(e); }
+}
+
+async function leaveTable() {
+  if (state.cart.length && !(await confirmBox('ยังมีรายการที่ยังไม่ส่งครัว — ออกจากโต๊ะและล้างรายการเหล่านี้?', 'ออกจากโต๊ะ'))) return;
+  state.table = null; state.tableBill = null; state.cart = []; state.discount = 0;
+  drawCart(); drawMenu(); drawTableMap();
+}
+
+// ส่งรายการใหม่เข้าโต๊ะ + ส่งครัว (รหัสรอบส่งผูกกับรายการ: กดซ้ำ/ลองใหม่ ไม่เพิ่มซ้ำ)
+let sendBatch = null;
+async function sendToKitchen(btn) {
+  if (!state.table || !state.cart.length) return;
+  const items = state.cart.map((l) => ({ menu_item_id: l.menu_item_id, qty: l.qty, note: l.note }));
+  const key = JSON.stringify([state.table.id, items]);
+  if (!sendBatch || sendBatch.key !== key) sendBatch = { key, id: newRequestId() };
+  const batchId = sendBatch.id;
+  btn.disabled = true;
+  const label = btn.textContent;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const order = await api(`/tables/${state.table.id}/add`, { body: { items, batch_id: batchId }, timeout: 45000 });
+      sendBatch = null;
+      state.tableBill = order;
+      state.cart = [];
+      drawCart(); drawMenu(); refreshTables();
+      // พิมพ์ใบสั่งเฉพาะรอบนี้ ของครัวที่พิมพ์ที่เครื่องคิดเงิน (ครัวที่มีเครื่องประจำครัวได้รับจากคิวเอง)
+      const batch = { ...order, items: order.items.filter((i) => i.batch_id === batchId) };
+      const stationIds = new Set(state.kitchens.filter((k) => k.print_mode === 'station').map((k) => k.id));
+      const local = kitchenGroups(batch).filter((g) => !stationIds.has(g.kitchen_id)).map((g) => g.kitchen);
+      const sentTo = kitchenGroups(batch).map((g) => g.kitchen).join(', ');
+      toast(`ส่งครัวแล้ว: ${sentTo}`);
+      if (autoKitchenPrint.get() && local.length) printKitchenTickets(batch, local);
+      return;
+    } catch (e) {
+      if (e.retryable && attempt < 2) { btn.textContent = 'เน็ตสะดุด กำลังลองใหม่...'; await sleep(1500); continue; }
+      btn.textContent = label; btn.disabled = false;
+      fail(e.retryable ? new Error('ส่งครัวไม่สำเร็จเพราะเน็ตมีปัญหา — กดอีกครั้งได้ จะไม่สั่งซ้ำ') : e);
+      return;
+    }
+  }
+}
+
+const tableTotal = () => (state.tableBill ? round2(state.tableBill.subtotal - Math.min(state.discount, state.tableBill.subtotal)) : 0);
+
+// เช็คบิลโต๊ะ (เรียกซ้ำได้ ไม่คิดเงินซ้ำ)
+async function payTable(extra, btn) {
+  const bill = state.tableBill;
+  if (!bill) return;
+  btn.disabled = true;
+  const label = btn.textContent;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const order = await api(`/orders/${bill.id}/pay`, { body: { discount: state.discount, ...extra }, timeout: 45000 });
+      state.table = null; state.tableBill = null; state.discount = 0;
+      drawCart(); refreshTables();
+      receiptModal(order, { fresh: true, kitchenAlreadySent: true });
+      return;
+    } catch (e) {
+      if (e.retryable && attempt < 2) { btn.textContent = 'เน็ตสะดุด กำลังลองใหม่...'; await sleep(1500); continue; }
+      btn.textContent = label; btn.disabled = false;
+      fail(e.retryable ? new Error('เช็คบิลไม่สำเร็จเพราะเน็ตมีปัญหา — กดยืนยันอีกครั้งได้ จะไม่คิดเงินซ้ำ') : e);
+      return;
+    }
+  }
 }
 
 function drawMenu() {
@@ -323,34 +482,78 @@ function drawCart() {
   const el = document.getElementById('cart');
   if (!el) return;
   const sub = cartSubtotal();
-  el.innerHTML = `
-    <div class="cart-head">
-      <div class="row"><h3>รายการสั่ง</h3><span class="spacer"></span>${state.cart.length ? '<button class="btn sm danger" id="clear-cart">ล้าง</button>' : ''}</div>
-      <div class="seg">
-        <button data-type="dine_in" class="${state.orderType === 'dine_in' ? 'active' : ''}">🍽 ทานที่ร้าน</button>
-        <button data-type="takeaway" class="${state.orderType === 'takeaway' ? 'active' : ''}">🛍 กลับบ้าน</button>
-      </div>
-      ${state.orderType === 'dine_in' ? `<input class="input" id="table-no" placeholder="เลขโต๊ะ (ถ้ามี)" value="${esc(state.tableNo)}">` : ''}
-    </div>
-    <div class="cart-items">
-      ${state.cart.length ? state.cart.map((l, i) => `
+  const t = state.table;
+  const bill = state.tableBill;
+  const newLines = state.cart.length ? state.cart.map((l, i) => `
         <div class="cart-line">
           <div><div class="nm">${esc(l.name)}</div><div class="muted num" style="font-size:14px">${baht(l.price)} × ${l.qty} = <b>${baht(l.price * l.qty)}</b></div></div>
           <div class="stepper"><button data-dec="${i}" aria-label="ลด">−</button><span>${l.qty}</span><button data-inc="${i}" aria-label="เพิ่ม">+</button></div>
           <div class="nt">${l.note ? '📝 ' + esc(l.note) + ' · ' : ''}<button class="link" data-note="${i}">${l.note ? 'แก้หมายเหตุ' : '+ หมายเหตุ'}</button></div>
-        </div>`).join('') : '<div class="cart-empty">แตะเมนูทางซ้ายเพื่อเพิ่มรายการ</div>'}
-    </div>
-    <div class="cart-foot">
-      <div class="sum-row"><span class="muted">รวม (${state.cart.reduce((s, l) => s + l.qty, 0)} รายการ)</span><span class="num">${baht(sub)}</span></div>
-      <div class="sum-row"><span class="muted">ส่วนลด</span><span><button class="link" id="btn-discount">${state.discount ? '−' + baht(Math.min(state.discount, sub)) : 'เพิ่มส่วนลด'}</button></span></div>
-      <div class="sum-row total"><span>ยอดชำระ</span><span class="num">${baht(cartTotal())}</span></div>
-      <div class="pay-btns">
-        <button class="btn ok lg" id="pay-cash" ${state.cart.length ? '' : 'disabled'}>💵 เงินสด</button>
-        <button class="btn primary lg" id="pay-qr" ${state.cart.length ? '' : 'disabled'}>📱 สแกน QR</button>
+        </div>`).join('') : '';
+
+  if (t) {
+    // ---- โหมดโต๊ะ: บิลค้าง + รายการใหม่ ----
+    const sentQty = bill ? bill.items.reduce((s2, i) => s2 + i.qty, 0) : 0;
+    el.innerHTML = `
+      <div class="cart-head">
+        <div class="row"><h3>🪑 ${esc(t.name)}</h3><span class="spacer"></span><button class="btn sm" id="leave-table">ออกจากโต๊ะ</button></div>
+        <div class="muted" style="font-size:14px">${bill ? `บิล ${esc(bill.order_no.slice(-4))} · นั่ง ${fmtDuration(minutesSince(bill.opened_at))} · ${esc(bill.staff_name || '')}` : 'โต๊ะว่าง — เลือกเมนูแล้วกด "ส่งครัว" เพื่อเปิดโต๊ะ'}</div>
       </div>
-    </div>`;
-  el.querySelectorAll('[data-type]').forEach((b) => (b.onclick = () => { state.orderType = b.dataset.type; drawCart(); }));
-  el.querySelector('#table-no')?.addEventListener('input', (e) => (state.tableNo = e.target.value));
+      <div class="cart-items">
+        ${bill ? `<div class="sent-head">สั่งแล้ว (${sentQty})</div>
+          ${bill.items.map((i) => `<div class="sent-line"><span>${i.qty} × ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ''}</span><span class="num">${baht(i.line_total)}</span></div>`).join('')}` : ''}
+        ${state.cart.length ? `<div class="sent-head new">รายการใหม่ — ยังไม่ส่งครัว</div>${newLines}` : (bill ? '' : '<div class="cart-empty">แตะเมนูทางซ้ายเพื่อเพิ่มรายการ</div>')}
+      </div>
+      <div class="cart-foot">
+        ${state.cart.length ? `
+          <div class="sum-row"><span class="muted">รายการใหม่ ${state.cart.reduce((s2, l) => s2 + l.qty, 0)} ที่</span><span class="num">+${baht(sub)}</span></div>
+          <button class="btn primary lg block" id="send-kitchen">🔥 ส่งครัว</button>
+          ${bill ? '<div class="muted" style="font-size:13px;text-align:center">ส่งครัวรายการใหม่ก่อน แล้วจึงเช็คบิลได้</div>' : ''}`
+        : bill ? `
+          <div class="sum-row"><span class="muted">รวม (${sentQty} รายการ)</span><span class="num">${baht(bill.subtotal)}</span></div>
+          <div class="sum-row"><span class="muted">ส่วนลด</span><span><button class="link" id="btn-discount">${state.discount ? '−' + baht(Math.min(state.discount, bill.subtotal)) : 'เพิ่มส่วนลด'}</button></span></div>
+          <div class="sum-row total"><span>ยอดชำระ</span><span class="num">${baht(tableTotal())}</span></div>
+          <div class="row" style="gap:8px"><button class="btn" id="print-check" style="flex:1">🧾 ใบแจ้งยอด</button></div>
+          <div class="pay-btns">
+            <button class="btn ok lg" id="pay-cash">💵 เงินสด</button>
+            <button class="btn primary lg" id="pay-qr">📱 สแกน QR</button>
+          </div>`
+        : '<div class="muted" style="text-align:center">ยังไม่มีรายการ</div>'}
+      </div>`;
+    el.querySelector('#leave-table').onclick = leaveTable;
+    el.querySelector('#send-kitchen')?.addEventListener('click', (e) => sendToKitchen(e.currentTarget));
+    el.querySelector('#btn-discount')?.addEventListener('click', discountModal);
+    el.querySelector('#print-check')?.addEventListener('click', () => printReceipt({ ...bill, discount: Math.min(state.discount, bill.subtotal), total: tableTotal(), payment_method: null, status: 'open' }));
+    el.querySelector('#pay-cash')?.addEventListener('click', () => cashModal(tableTotal(), payTable));
+    el.querySelector('#pay-qr')?.addEventListener('click', () => qrModal(null, tableTotal(), payTable));
+  } else {
+    // ---- ขายด่วน (ไม่ผูกโต๊ะ): คิดเงินทันทีเหมือนเดิม ----
+    el.innerHTML = `
+      <div class="cart-head">
+        <div class="row"><h3>รายการสั่ง</h3><span class="spacer"></span>${state.cart.length ? '<button class="btn sm danger" id="clear-cart">ล้าง</button>' : ''}</div>
+        <div class="seg">
+          <button data-type="dine_in" class="${state.orderType === 'dine_in' ? 'active' : ''}">🍽 ทานที่ร้าน</button>
+          <button data-type="takeaway" class="${state.orderType === 'takeaway' ? 'active' : ''}">🛍 กลับบ้าน</button>
+        </div>
+        ${state.orderType === 'dine_in' ? '<button class="btn block" id="pick-table">🪑 เลือกโต๊ะ (เช็คบิลทีหลัง)</button>' : ''}
+      </div>
+      <div class="cart-items">${newLines || '<div class="cart-empty">แตะเมนูทางซ้ายเพื่อเพิ่มรายการ</div>'}</div>
+      <div class="cart-foot">
+        <div class="sum-row"><span class="muted">รวม (${state.cart.reduce((s2, l) => s2 + l.qty, 0)} รายการ)</span><span class="num">${baht(sub)}</span></div>
+        <div class="sum-row"><span class="muted">ส่วนลด</span><span><button class="link" id="btn-discount">${state.discount ? '−' + baht(Math.min(state.discount, sub)) : 'เพิ่มส่วนลด'}</button></span></div>
+        <div class="sum-row total"><span>ยอดชำระ</span><span class="num">${baht(cartTotal())}</span></div>
+        <div class="pay-btns">
+          <button class="btn ok lg" id="pay-cash" ${state.cart.length ? '' : 'disabled'}>💵 เงินสด</button>
+          <button class="btn primary lg" id="pay-qr" ${state.cart.length ? '' : 'disabled'}>📱 สแกน QR</button>
+        </div>
+      </div>`;
+    el.querySelectorAll('[data-type]').forEach((b) => (b.onclick = () => { state.orderType = b.dataset.type; drawCart(); }));
+    el.querySelector('#pick-table')?.addEventListener('click', () => setPane('tables'));
+    el.querySelector('#clear-cart')?.addEventListener('click', async () => { if (await confirmBox('ล้างรายการทั้งหมด?', 'ล้าง')) resetCart(); });
+    el.querySelector('#btn-discount').onclick = discountModal;
+    el.querySelector('#pay-cash').onclick = () => cashModal();
+    el.querySelector('#pay-qr').onclick = () => qrModal();
+  }
   el.querySelectorAll('[data-inc]').forEach((b) => (b.onclick = () => { state.cart[b.dataset.inc].qty++; drawCart(); drawMenu(); }));
   el.querySelectorAll('[data-dec]').forEach((b) => (b.onclick = () => {
     const l = state.cart[b.dataset.dec];
@@ -358,10 +561,6 @@ function drawCart() {
     drawCart(); drawMenu();
   }));
   el.querySelectorAll('[data-note]').forEach((b) => (b.onclick = () => noteModal(Number(b.dataset.note))));
-  el.querySelector('#clear-cart')?.addEventListener('click', async () => { if (await confirmBox('ล้างรายการทั้งหมด?', 'ล้าง')) resetCart(); });
-  el.querySelector('#btn-discount').onclick = discountModal;
-  el.querySelector('#pay-cash').onclick = cashModal;
-  el.querySelector('#pay-qr').onclick = () => qrModal();
 }
 
 function resetCart() {
@@ -434,8 +633,7 @@ async function submitOrder(extra, btn) {
   }
 }
 
-function cashModal() {
-  const total = cartTotal();
+function cashModal(total = cartTotal(), pay = submitOrder) {
   const quick = [...new Set([total, ...[20, 50, 100, 500, 1000].map((n) => Math.ceil(total / n) * n)])].filter((v) => v >= total).sort((a, b) => a - b).slice(0, 4);
   openModal(`<h3>ชำระด้วยเงินสด</h3>
     <div class="big-total num">${baht(total)}</div>
@@ -455,13 +653,12 @@ function cashModal() {
     input.oninput = update;
     m.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => { input.value = b.dataset.q; update(); }));
     input.onkeydown = (e) => { if (e.key === 'Enter' && !okBtn.disabled) okBtn.click(); };
-    okBtn.onclick = () => submitOrder({ payment_method: 'cash', cash_received: round2(input.value) }, okBtn);
+    okBtn.onclick = () => pay({ payment_method: 'cash', cash_received: round2(input.value) }, okBtn);
     update();
   } });
 }
 
-async function qrModal(accountId) {
-  const total = cartTotal();
+async function qrModal(accountId, total = cartTotal(), pay = submitOrder) {
   if (!state.accounts.length) return toast('ยังไม่มีบัญชีรับเงิน QR — ให้ Admin เพิ่มที่เมนู "บัญชี QR"', true);
   const acc = state.accounts.find((a) => a.id === accountId) || state.accounts[0];
   openModal(`<h3>ชำระด้วย QR</h3>
@@ -470,9 +667,9 @@ async function qrModal(accountId) {
     <div class="qr-box" id="qr-box"><div class="muted">กำลังสร้าง QR...</div></div>
     <div class="row"><button class="btn" data-close>ยกเลิก</button><span class="spacer"></span><button class="btn ok lg" id="qr-ok" disabled>ได้รับเงินแล้ว</button></div>`,
   { onMount: async (m) => {
-    m.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = () => qrModal(Number(b.dataset.acc))));
+    m.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = () => qrModal(Number(b.dataset.acc), total, pay)));
     const okBtn = m.querySelector('#qr-ok');
-    okBtn.onclick = () => submitOrder({ payment_method: 'qr', payment_account_id: acc.id }, okBtn);
+    okBtn.onclick = () => pay({ payment_method: 'qr', payment_account_id: acc.id }, okBtn);
     try {
       const qr = await api('/payment-qr', { body: { account_id: acc.id, amount: total } });
       const box = m.querySelector('#qr-box');
@@ -488,10 +685,10 @@ async function qrModal(accountId) {
 
 function receiptHTML(o) {
   return `<div class="receipt">
-    <div class="c"><b style="font-size:16px">ใบเสร็จรับเงิน</b></div>
+    <div class="c"><b style="font-size:16px">${o.status === 'open' ? 'ใบแจ้งยอด (ยังไม่ชำระ)' : 'ใบเสร็จรับเงิน'}</b></div>
     <div class="c">เลขที่ ${esc(o.order_no)}</div>
     <div class="c">${esc(o.created_at)}</div>
-    <div class="c">${ORDER_TYPE[o.order_type]}${o.table_no ? ' · โต๊ะ ' + esc(o.table_no) : ''}</div>
+    <div class="c">${ORDER_TYPE[o.order_type]}${o.table_no ? ' · ' + esc(tableLabel(o.table_no)) : ''}</div>
     ${o.status === 'void' ? '<div class="c" style="color:#c00"><b>*** ยกเลิกบิล ***</b></div>' : ''}
     <hr>
     ${o.items.map((i) => `<div class="ln"><span>${i.qty} × ${esc(i.name)}</span><span>${baht(i.line_total)}</span></div>${i.note ? `<div style="font-size:12px;padding-left:12px">- ${esc(i.note)}</div>` : ''}`).join('')}
@@ -499,7 +696,7 @@ function receiptHTML(o) {
     <div class="ln"><span>รวม</span><span>${baht(o.subtotal)}</span></div>
     ${o.discount ? `<div class="ln"><span>ส่วนลด</span><span>-${baht(o.discount)}</span></div>` : ''}
     <div class="ln"><b>ยอดสุทธิ</b><b>${baht(o.total)}</b></div>
-    <div class="ln"><span>ชำระโดย</span><span>${PAY[o.payment_method]}${o.payment_account_name ? ' (' + esc(o.payment_account_name) + ')' : ''}</span></div>
+    ${o.payment_method ? `<div class="ln"><span>ชำระโดย</span><span>${PAY[o.payment_method]}${o.payment_account_name ? ' (' + esc(o.payment_account_name) + ')' : ''}</span></div>` : ''}
     ${o.payment_method === 'cash' ? `<div class="ln"><span>รับเงิน</span><span>${baht(o.cash_received)}</span></div><div class="ln"><span>เงินทอน</span><span>${baht(o.change_amount)}</span></div>` : ''}
     <hr><div class="c">พนักงาน: ${esc(o.staff_name || '-')}</div><div class="c">ขอบคุณที่ใช้บริการ</div>
   </div>`;
@@ -508,10 +705,10 @@ function receiptHTML(o) {
 /** ใบเสร็จสำหรับเครื่องพิมพ์ความร้อน (พิมพ์ตรง) — เนื้อหาเดียวกับ receiptHTML */
 function receiptDoc(o) {
   const d = [
-    { t: 'text', text: 'ใบเสร็จรับเงิน', size: 'lg', bold: true, align: 'center' },
+    { t: 'text', text: o.status === 'open' ? 'ใบแจ้งยอด (ยังไม่ชำระ)' : 'ใบเสร็จรับเงิน', size: 'lg', bold: true, align: 'center' },
     { t: 'text', text: `เลขที่ ${o.order_no}`, size: 'sm', align: 'center' },
     { t: 'text', text: o.created_at, size: 'sm', align: 'center' },
-    { t: 'text', text: `${ORDER_TYPE[o.order_type]}${o.table_no ? ' · โต๊ะ ' + o.table_no : ''}`, size: 'sm', align: 'center' },
+    { t: 'text', text: `${ORDER_TYPE[o.order_type]}${o.table_no ? ' · ' + tableLabel(o.table_no) : ''}`, size: 'sm', align: 'center' },
   ];
   if (o.status === 'void') d.push({ t: 'text', text: '*** ยกเลิกบิล ***', bold: true, align: 'center' });
   d.push({ t: 'line' });
@@ -521,8 +718,8 @@ function receiptDoc(o) {
   }
   d.push({ t: 'line' }, { t: 'row', left: 'รวม', right: baht(o.subtotal), size: 'sm' });
   if (o.discount) d.push({ t: 'row', left: 'ส่วนลด', right: '-' + baht(o.discount), size: 'sm' });
-  d.push({ t: 'row', left: 'ยอดสุทธิ', right: baht(o.total), size: 'lg', bold: true },
-    { t: 'row', left: 'ชำระโดย', right: PAY[o.payment_method], size: 'sm' });
+  d.push({ t: 'row', left: 'ยอดสุทธิ', right: baht(o.total), size: 'lg', bold: true });
+  if (o.payment_method) d.push({ t: 'row', left: 'ชำระโดย', right: PAY[o.payment_method], size: 'sm' });
   if (o.payment_account_name) d.push({ t: 'text', text: o.payment_account_name, size: 'sm', align: 'right' });
   if (o.payment_method === 'cash') {
     d.push({ t: 'row', left: 'รับเงิน', right: baht(o.cash_received), size: 'sm' }, { t: 'row', left: 'เงินทอน', right: baht(o.change_amount), size: 'sm' });
@@ -585,7 +782,7 @@ function kitchenTicketHTML(o, g, { index, count, kind = 'order' } = {}) {
   return `<div class="ticket ${kind === 'void' ? 't-cancel' : ''}">
     <div class="t-kitchen">${esc(g.kitchen)}</div>
     ${kind === 'void' ? '<div class="t-void big">✕ ยกเลิก ✕</div>' : ''}
-    <div class="t-type">${o.order_type === 'takeaway' ? '🛍 กลับบ้าน' : '🍽 ทานที่ร้าน'}${o.table_no ? ' · โต๊ะ ' + esc(o.table_no) : ''}</div>
+    <div class="t-type">${o.order_type === 'takeaway' ? '🛍 กลับบ้าน' : '🍽 ทานที่ร้าน'}${o.table_no ? ' · ' + esc(tableLabel(o.table_no)) : ''}</div>
     <div class="t-meta"><span>บิล ${esc(o.order_no.slice(-4))}</span><span>${esc(o.created_at.slice(11, 16))}</span>${count ? `<span>ใบ ${index + 1}/${count}</span>` : ''}</div>
     ${isVoid && kind !== 'void' ? '<div class="t-void">*** ยกเลิกบิล ***</div>' : ''}
     <hr>
@@ -599,7 +796,7 @@ function kitchenTicketHTML(o, g, { index, count, kind = 'order' } = {}) {
 function kitchenDoc(o, g, { index, count, kind = 'order' } = {}) {
   const d = [{ t: 'box', text: g.kitchen, size: 'xl' }];
   if (kind === 'void') d.push({ t: 'text', text: '✕ ยกเลิก ✕', size: 'xl', bold: true, align: 'center' });
-  d.push({ t: 'text', text: `${o.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน'}${o.table_no ? ' · โต๊ะ ' + o.table_no : ''}`, size: 'lg', bold: true, align: 'center' },
+  d.push({ t: 'text', text: `${o.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน'}${o.table_no ? ' · ' + tableLabel(o.table_no) : ''}`, size: 'lg', bold: true, align: 'center' },
     { t: 'row', left: `บิล ${o.order_no.slice(-4)} · ${o.created_at.slice(11, 16)}`, right: count ? `ใบ ${index + 1}/${count}` : '', size: 'sm' });
   if (kind === 'order' && o.status === 'void') d.push({ t: 'text', text: '*** ยกเลิกบิล ***', bold: true, align: 'center' });
   d.push({ t: 'line' });
@@ -620,11 +817,14 @@ function printKitchenTickets(o, only) {
   });
 }
 
+/** รายการในใบงานครัว: เฉพาะครัวนั้น และเฉพาะรอบที่สั่ง (บิลโต๊ะสั่งเพิ่มได้หลายรอบ) */
+const ticketItems = (t, o) => (o?.items || []).filter((i) => i.kitchen_id === t.kitchen_id && (!t.batch_id || i.batch_id === t.batch_id));
+
 /** ใบงานที่เครื่องครัวรับมา (จาก claim) → { html, docs } สำหรับ outputPrint */
 function claimedTicketsPrint(tickets) {
   const parts = tickets.map((t) => {
     const o = t.order;
-    const items = o.items.filter((i) => i.kitchen_id === t.kitchen_id);
+    const items = ticketItems(t, o);
     const g = { kitchen: t.kitchen_name, items, qty: items.reduce((s, i) => s + i.qty, 0) };
     return { html: kitchenTicketHTML(o, g, { kind: t.kind }), doc: kitchenDoc(o, g, { kind: t.kind }) };
   });
@@ -638,7 +838,7 @@ const autoKitchenPrint = {
   set(on) { try { localStorage.setItem(AUTO_KEY, on ? '1' : '0'); } catch { /* ไม่มี storage: ใช้ค่าเริ่มต้น */ } },
 };
 
-function receiptModal(o, { fresh = true } = {}) {
+function receiptModal(o, { fresh = true, kitchenAlreadySent = false } = {}) {
   const groups = kitchenGroups(o);
   // สถานะแต่ละครัว: cashier = พิมพ์ที่เครื่องนี้, station = ส่งไปเครื่องประจำครัว
   const status = Object.fromEntries(groups.map((g) => [g.kitchen, { mode: 'cashier' }]));
@@ -709,9 +909,10 @@ function receiptModal(o, { fresh = true } = {}) {
       } catch { /* ดูสถานะไม่ได้: ถือว่าพิมพ์ที่เครื่องนี้ทั้งหมด */ }
       draw();
 
-      // พิมพ์อัตโนมัติเฉพาะครัวที่พิมพ์ที่เครื่องคิดเงิน
+      // พิมพ์อัตโนมัติเฉพาะครัวที่พิมพ์ที่เครื่องคิดเงิน (บิลโต๊ะส่งครัวไปแล้วทีละรอบ ไม่พิมพ์ซ้ำ)
       const local = groups.filter((g) => status[g.kitchen].mode === 'cashier').map((g) => g.kitchen);
-      if (fresh && autoKitchenPrint.get() && local.length) setTimeout(() => printKitchenTickets(o, local), 300);
+      if (fresh && !kitchenAlreadySent && autoKitchenPrint.get() && local.length) setTimeout(() => printKitchenTickets(o, local), 300);
+      if (kitchenAlreadySent) return draw();
 
       const poll = async () => {
         if (!m.isConnected) return;
@@ -828,11 +1029,11 @@ async function renderStation(view) {
       if (!list) return;
       list.innerHTML = rows.length ? `<table><thead><tr><th>เวลา</th><th>บิล</th><th>ประเภท</th><th>รายการ</th><th>สถานะ</th><th></th></tr></thead><tbody>
         ${rows.map((t) => {
-          const items = (t.order?.items || []).filter((i) => i.kitchen_id === t.kitchen_id);
+          const items = ticketItems(t, t.order);
           return `<tr class="${t.kind === 'void' ? 'void-row' : ''}">
             <td>${new Date(t.created_at).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}</td>
             <td>${esc(t.order?.order_no.slice(-4) || '')}</td>
-            <td>${t.kind === 'void' ? '<b>✕ ยกเลิก</b>' : (t.order?.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน')}${t.order?.table_no ? ' · โต๊ะ ' + esc(t.order.table_no) : ''}</td>
+            <td>${t.kind === 'void' ? '<b>✕ ยกเลิก</b>' : (t.order?.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน')}${t.order?.table_no ? ' · ' + esc(tableLabel(t.order.table_no)) : ''}</td>
             <td>${items.map((i) => `${i.qty}× ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ''}`).join('<br>')}</td>
             <td>${t.status === 'printed' ? `<span class="kbadge ok">พิมพ์แล้ว</span><div class="muted" style="font-size:12px">${esc(t.printed_by || '')}</div>` : '<span class="kbadge wait">รอพิมพ์</span>'}</td>
             <td><button class="btn sm" data-reprint="${t.id}">🖨 ซ้ำ</button></td></tr>`;
@@ -920,11 +1121,11 @@ async function renderOrders(view, date = todayStr()) {
       <table><thead><tr><th>เลขที่</th><th>เวลา</th><th>ประเภท</th><th>รายการ</th><th class="right">ยอด</th><th>ชำระ</th><th>พนักงาน</th><th></th></tr></thead>
       <tbody>${orders.map((o) => `<tr class="${o.status === 'void' ? 'void' : ''}">
         <td>${esc(o.order_no)}</td><td>${esc(o.created_at.slice(11, 16))}</td>
-        <td>${ORDER_TYPE[o.order_type]}${o.table_no ? ' · โต๊ะ ' + esc(o.table_no) : ''}</td>
+        <td>${ORDER_TYPE[o.order_type]}${o.table_no ? ' · ' + esc(tableLabel(o.table_no)) : ''}</td>
         <td>${o.items.reduce((s, i) => s + i.qty, 0)}</td>
-        <td class="right num">${baht(o.total)}</td><td>${PAY[o.payment_method]}</td><td>${esc(o.staff_name || '')}</td>
+        <td class="right num">${baht(o.total)}</td><td>${o.status === 'open' ? '<span class="kbadge wait">🪑 เปิดอยู่</span>' : PAY[o.payment_method] || '—'}</td><td>${esc(o.staff_name || '')}</td>
         <td class="row" style="flex-wrap:nowrap"><button class="btn sm" data-view="${o.id}">ดู</button>
-          ${isAdmin && o.status === 'paid' ? `<button class="btn sm danger" data-void="${o.id}">ยกเลิกบิล</button>` : ''}</td></tr>`).join('')}
+          ${isAdmin && (o.status === 'paid' || o.status === 'open') ? `<button class="btn sm danger" data-void="${o.id}">ยกเลิกบิล</button>` : ''}</td></tr>`).join('')}
       </tbody></table>` : '<div class="muted">ยังไม่มีบิล</div>';
     list.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => receiptModal(orders.find((o) => o.id === Number(b.dataset.view)), { fresh: false })));
     list.querySelectorAll('[data-void]').forEach((b) => (b.onclick = async () => {
@@ -1081,6 +1282,68 @@ function kitchensModal() {
     },
     // ปิดหน้าต่าง (ปุ่ม/แตะข้างนอก/Esc) แล้วโหลดตารางเมนูใหม่ เพราะตัวเลือกครัวเปลี่ยน
     onClose: () => renderMenuAdmin(document.getElementById('view')),
+  });
+}
+
+// ---------- admin: ผังโต๊ะ ----------
+function tablesModal() {
+  const opts = (n, sel) => Array.from({ length: n }, (_, i) => `<option value="${i + 1}" ${i + 1 === sel ? 'selected' : ''}>${i + 1}</option>`).join('');
+  const draw = (m) => {
+    const tables = state.tables;
+    const cols = Math.max(1, ...tables.map((t) => t.pos_col));
+    m.querySelector('#tb-preview').style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    m.querySelector('#tb-preview').innerHTML = tables.map((t) => `<div class="tb-cell" style="grid-column:${t.pos_col};grid-row:${t.pos_row}">${esc(t.name)}</div>`).join('');
+    m.querySelector('#tb-list').innerHTML = tables.length ? `<table><thead><tr><th>ชื่อโต๊ะ</th><th>คอลัมน์</th><th>แถว</th><th></th></tr></thead><tbody>
+      ${tables.map((t) => `<tr>
+        <td><input class="input" value="${esc(t.name)}" data-tname="${t.id}" maxlength="30" aria-label="ชื่อโต๊ะ"></td>
+        <td><select class="input" data-tcol="${t.id}" aria-label="คอลัมน์ของ ${esc(t.name)}">${opts(6, t.pos_col)}</select></td>
+        <td><select class="input" data-trow="${t.id}" aria-label="แถวของ ${esc(t.name)}">${opts(10, t.pos_row)}</select></td>
+        <td><button class="btn sm danger" data-tdel="${t.id}" ${t.bill ? 'disabled title="มีบิลเปิดอยู่"' : ''}>ลบ</button></td></tr>`).join('')}</tbody></table>`
+      : '<div class="muted">ยังไม่มีโต๊ะ</div>';
+    const save = async (id, patch) => {
+      try { await api('/tables/' + id, { method: 'PUT', body: patch }); state.tables = await api('/tables'); draw(m); }
+      catch (e) { fail(e); draw(m); }
+    };
+    m.querySelectorAll('[data-tname]').forEach((inp) => {
+      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+      inp.onchange = () => save(Number(inp.dataset.tname), { name: inp.value });
+    });
+    m.querySelectorAll('[data-tcol]').forEach((sel) => (sel.onchange = () => save(Number(sel.dataset.tcol), { pos_col: Number(sel.value) })));
+    m.querySelectorAll('[data-trow]').forEach((sel) => (sel.onchange = () => save(Number(sel.dataset.trow), { pos_row: Number(sel.value) })));
+    m.querySelectorAll('[data-tdel]').forEach((b) => (b.onclick = async () => {
+      const t = tables.find((x) => x.id === Number(b.dataset.tdel));
+      if (!confirm(`ลบ "${t.name}" ออกจากผัง? (บิลเก่าของโต๊ะนี้ยังอยู่)`)) return;
+      try { await api('/tables/' + t.id, { method: 'DELETE' }); state.tables = await api('/tables'); draw(m); toast('ลบโต๊ะแล้ว'); }
+      catch (e) { fail(e); }
+    }));
+  };
+  // ตำแหน่งว่างถัดไปสำหรับโต๊ะใหม่: คอลัมน์ขวาสุด ต่อท้ายแถวล่างสุด
+  const nextSpot = () => {
+    const cols = Math.max(1, ...state.tables.map((t) => t.pos_col));
+    const used = new Set(state.tables.map((t) => `${t.pos_col},${t.pos_row}`));
+    for (let r = 1; r <= 10; r++) for (let c = 1; c <= cols; c++) if (!used.has(`${c},${r}`)) return { c, r };
+    return { c: cols + 1 > 6 ? cols : cols + 1, r: 1 };
+  };
+  openModal(`<h3>🪑 จัดการโต๊ะ</h3>
+    <div class="muted" style="font-size:14px">ผังเรียงตาม คอลัมน์ (ซ้าย→ขวา) และ แถว (บน→ล่าง)</div>
+    <div class="tb-preview" id="tb-preview"></div>
+    <div class="table-wrap" id="tb-list"></div>
+    <form class="row" id="tb-add" style="flex-wrap:nowrap"><input class="input" name="name" placeholder="ชื่อโต๊ะใหม่ เช่น โต๊ะ 7" maxlength="30" required>
+      <button class="btn primary" style="white-space:nowrap">+ เพิ่มโต๊ะ</button></form>
+    <div class="row"><span class="spacer"></span><button class="btn" data-close>เสร็จ</button></div>`, {
+    wide: true,
+    onMount: (m) => {
+      draw(m);
+      m.querySelector('#tb-add').onsubmit = async (e) => {
+        e.preventDefault();
+        const { c, r } = nextSpot();
+        try {
+          await api('/tables', { body: { name: e.target.name.value, pos_col: c, pos_row: r } });
+          e.target.reset(); state.tables = await api('/tables'); draw(m); toast('เพิ่มโต๊ะแล้ว — ปรับคอลัมน์/แถวได้ในตาราง');
+        } catch (err) { fail(err); }
+      };
+    },
+    onClose: () => { drawTableMap(); refreshTables(); },
   });
 }
 
