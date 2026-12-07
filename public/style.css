@@ -288,3 +288,21 @@ button, a, .menu-tile, .cat { touch-action: manipulation; -webkit-tap-highlight-
 .station tr.void-row td { color: var(--danger); }
 .ticket.t-cancel .t-kitchen { text-decoration: line-through; }
 .ticket .t-void.big { font-size: 24px; font-weight: 700; text-align: center; border: 2px dashed #000; margin-top: 6px; padding: 2px 0; }
+
+/* ---------- เครื่องพิมพ์ ---------- */
+#btn-printer { position: relative; }
+.pdot { position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; display: none; }
+.pdot.on { display: block; background: var(--ok); }
+.pdot.off { display: block; background: var(--danger); }
+.pr-preview { background: #e9e9e9; border-radius: 10px; padding: 12px; display: flex; justify-content: center; max-height: 340px; overflow: auto; }
+.pr-canvas { width: 240px; height: auto; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2); image-rendering: pixelated; }
+
+/* กระดาษ 58 มม. (พิมพ์ผ่านหน้าต่างพิมพ์ของระบบ): พื้นที่พิมพ์ประมาณ 48 มม. */
+@media print {
+  body.paper-58 #print-area { width: 48mm; }
+  body.paper-58 #print-area .receipt { font-size: 11px; }
+  body.paper-58 #print-area .ticket { font-size: 12px; }
+  body.paper-58 #print-area .ticket .t-kitchen { font-size: 20px; }
+  body.paper-58 #print-area .ticket .t-type { font-size: 15px; }
+  body.paper-58 #print-area .ticket .t-line { font-size: 15px; }
+}

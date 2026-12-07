@@ -1,5 +1,9 @@
 // ===== ระบบ POS ร้านอาหาร (frontend) =====
 import { backend, watchKitchenTickets } from './backend.js';
+import {
+  printerSettings, printerStatus, onPrinterChange, directMode, directReady, autoReconnect, printDocs,
+  connectBluetooth, connectUsb, disconnectPrinter, renderDoc, support as printerSupport,
+} from './printer.js';
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
@@ -118,6 +122,7 @@ function render() {
       <div class="user-chip">
         <span class="uname">${esc(state.user.display_name)}</span>
         <span class="badge ${state.user.role === 'admin' ? 'admin' : ''}">${state.user.role === 'admin' ? 'Admin' : 'Staff'}</span>
+        <button class="btn sm" id="btn-printer" title="ตั้งค่าเครื่องพิมพ์">🖨<span class="pdot"></span></button>
         <button class="btn sm" id="btn-pw" title="เปลี่ยนรหัสผ่าน">🔑<span class="lbl">เปลี่ยนรหัส</span></button>
         <button class="btn sm" id="btn-logout" title="ออกจากระบบ"><span class="lbl">ออกจากระบบ</span><span class="short">ออก</span></button>
       </div>
@@ -125,7 +130,93 @@ function render() {
     <main id="view"></main>`;
   document.getElementById('btn-logout').onclick = async () => { await api('/logout', { method: 'POST' }).catch(() => {}); state.user = null; state.cart = []; render(); };
   document.getElementById('btn-pw').onclick = changePasswordModal;
+  document.getElementById('btn-printer').onclick = printerModal;
+  updatePrinterDot();
   ROUTES[route].render(document.getElementById('view'));
+}
+
+// ---------- เครื่องพิมพ์ (ตั้งค่าแยกแต่ละเครื่อง) ----------
+function updatePrinterDot() {
+  const dot = document.querySelector('#btn-printer .pdot');
+  if (!dot) return;
+  const st = printerStatus();
+  dot.className = 'pdot ' + (st.mode === 'system' ? '' : st.connected ? 'on' : 'off');
+  dot.parentElement.title = st.mode === 'system' ? 'เครื่องพิมพ์: หน้าต่างพิมพ์ของระบบ'
+    : st.connected ? `เครื่องพิมพ์: ${st.name} (เชื่อมต่อแล้ว)` : 'เครื่องพิมพ์: ยังไม่เชื่อมต่อ';
+}
+onPrinterChange(updatePrinterDot);
+
+const TEST_DOC = () => [
+  { t: 'text', text: 'ทดสอบเครื่องพิมพ์', size: 'lg', bold: true, align: 'center' },
+  { t: 'text', text: new Date().toLocaleString('th-TH'), size: 'sm', align: 'center' },
+  { t: 'line' },
+  { t: 'row', left: '2 × ข้าวกะเพราหมูไข่ดาว', right: '฿120.00', size: 'sm' },
+  { t: 'text', text: '   - เผ็ดน้อย ไม่ใส่ถั่วฝักยาว', size: 'sm' },
+  { t: 'row', left: '1 × ชาไทยเย็น', right: '฿35.00', size: 'sm' },
+  { t: 'line' },
+  { t: 'row', left: 'ยอดสุทธิ', right: '฿155.00', size: 'lg', bold: true },
+  { t: 'line' },
+  { t: 'box', text: 'ครัวร้อน', size: 'xl' },
+  { t: 'item', qty: 2, name: 'ข้าวกะเพราหมูไข่ดาว', note: 'เผ็ดน้อย' },
+  { t: 'text', text: 'ถ้าอ่านภาษาไทยออกครบ แสดงว่าพร้อมใช้งาน', size: 'sm', align: 'center' },
+];
+
+function printerModal() {
+  const draw = async (m) => {
+    const st = printerStatus();
+    const isDirect = st.mode !== 'system';
+    const supported = st.mode === 'bluetooth' ? printerSupport.bluetooth : st.mode === 'usb' ? printerSupport.usb : true;
+    m.querySelector('#pr-body').innerHTML = `
+      <label class="field">วิธีพิมพ์ (ตั้งเฉพาะเครื่องนี้)
+        <select class="input" id="pr-mode">
+          <option value="system" ${st.mode === 'system' ? 'selected' : ''}>หน้าต่างพิมพ์ของระบบ (iPad / AirPrint / ไดรเวอร์)</option>
+          <option value="bluetooth" ${st.mode === 'bluetooth' ? 'selected' : ''}>พิมพ์ตรง — Bluetooth</option>
+          <option value="usb" ${st.mode === 'usb' ? 'selected' : ''}>พิมพ์ตรง — สาย USB / OTG</option>
+        </select></label>
+      <label class="field">ขนาดกระดาษ
+        <select class="input" id="pr-paper">
+          <option value="58" ${Number(st.paper) === 58 ? 'selected' : ''}>58 มม.</option>
+          <option value="80" ${Number(st.paper) === 80 ? 'selected' : ''}>80 มม.</option>
+        </select></label>
+      ${isDirect ? (supported ? `
+        <div class="row">
+          ${st.connected ? `<span class="kbadge ok">● เชื่อมต่อแล้ว: ${esc(st.name)}</span><span class="spacer"></span><button class="btn sm" id="pr-off">ตัดการเชื่อมต่อ</button>`
+            : `<span class="kbadge warn">● ยังไม่เชื่อมต่อ</span><span class="spacer"></span><button class="btn primary" id="pr-connect">เชื่อมต่อเครื่องพิมพ์</button>`}
+        </div>
+        <div class="muted" style="font-size:13px">${st.mode === 'bluetooth'
+          ? 'เปิดเครื่องพิมพ์ แล้วกด "เชื่อมต่อ" เลือกชื่อเครื่องพิมพ์ในรายการ (ไม่ต้องจับคู่ในการตั้งค่า Bluetooth ของเครื่องก่อน) · ถ้าปิดแอป/รีเฟรชหน้า อาจต้องกดเชื่อมต่อใหม่'
+          : 'ต่อสาย USB (OTG) แล้วกด "เชื่อมต่อ" เลือกเครื่องพิมพ์ · ครั้งต่อไประบบจะเชื่อมต่อเองอัตโนมัติ'}</div>`
+        : `<div class="kbadge warn" style="display:block;padding:10px">เบราว์เซอร์นี้ไม่รองรับการพิมพ์ตรงแบบ ${st.mode === 'bluetooth' ? 'Bluetooth' : 'USB'} — ใช้ Google Chrome บนแท็บเล็ต/มือถือ Android หรือคอมพิวเตอร์ (Safari บน iPad/iPhone ไม่รองรับ)</div>`)
+        : '<div class="muted" style="font-size:13px">ใช้หน้าต่างพิมพ์ของเบราว์เซอร์ — เหมาะกับ iPad + เครื่องพิมพ์ AirPrint หรือคอมที่ลงไดรเวอร์เครื่องพิมพ์แล้ว</div>'}
+      <div class="row"><b>ตัวอย่างงานพิมพ์</b><span class="spacer"></span><button class="btn" id="pr-test">🖨 ทดสอบพิมพ์</button></div>
+      <div class="pr-preview" id="pr-preview"></div>`;
+
+    m.querySelector('#pr-mode').onchange = (e) => { if (e.target.value === 'system') disconnectPrinter(); printerSettings.set({ mode: e.target.value }); draw(m); };
+    m.querySelector('#pr-paper').onchange = (e) => { printerSettings.set({ paper: Number(e.target.value) }); draw(m); };
+    m.querySelector('#pr-off')?.addEventListener('click', () => { disconnectPrinter(); draw(m); });
+    m.querySelector('#pr-connect')?.addEventListener('click', async () => {
+      try {
+        const c = await (st.mode === 'bluetooth' ? connectBluetooth() : connectUsb());
+        toast(`เชื่อมต่อ ${c.name} แล้ว`);
+      } catch (e) {
+        if (e.name !== 'NotFoundError') fail(new Error(`เชื่อมต่อไม่สำเร็จ: ${e.message}`)); // NotFoundError = ผู้ใช้กดยกเลิก
+      }
+      draw(m);
+    });
+    m.querySelector('#pr-test').onclick = async () => {
+      const ok = await outputPrint({ html: `<div class="receipt"><div class="c"><b>ทดสอบเครื่องพิมพ์</b></div><div class="c">${new Date().toLocaleString('th-TH')}</div><hr><div class="c">ถ้าอ่านภาษาไทยออกครบ แสดงว่าพร้อมใช้งาน</div></div>`, docs: [TEST_DOC()] });
+      if (ok && isDirect) toast('ส่งไปเครื่องพิมพ์แล้ว');
+    };
+    // ตัวอย่างหน้าตาที่เครื่องพิมพ์ความร้อนจะพิมพ์ (วาดแบบเดียวกับที่ส่งจริง)
+    try {
+      const canvas = await renderDoc(TEST_DOC(), st.paper);
+      canvas.className = 'pr-canvas';
+      m.querySelector('#pr-preview')?.replaceChildren(canvas);
+    } catch { /* ไม่มี canvas */ }
+  };
+  openModal(`<h3>🖨 เครื่องพิมพ์</h3><div class="form-grid" id="pr-body"></div>
+    <div class="row"><span class="spacer"></span><button class="btn" data-close>เสร็จ</button></div>`,
+  { onMount: (m) => draw(m) });
 }
 
 // ---------- login ----------
@@ -414,9 +505,61 @@ function receiptHTML(o) {
   </div>`;
 }
 
+/** ใบเสร็จสำหรับเครื่องพิมพ์ความร้อน (พิมพ์ตรง) — เนื้อหาเดียวกับ receiptHTML */
+function receiptDoc(o) {
+  const d = [
+    { t: 'text', text: 'ใบเสร็จรับเงิน', size: 'lg', bold: true, align: 'center' },
+    { t: 'text', text: `เลขที่ ${o.order_no}`, size: 'sm', align: 'center' },
+    { t: 'text', text: o.created_at, size: 'sm', align: 'center' },
+    { t: 'text', text: `${ORDER_TYPE[o.order_type]}${o.table_no ? ' · โต๊ะ ' + o.table_no : ''}`, size: 'sm', align: 'center' },
+  ];
+  if (o.status === 'void') d.push({ t: 'text', text: '*** ยกเลิกบิล ***', bold: true, align: 'center' });
+  d.push({ t: 'line' });
+  for (const i of o.items) {
+    d.push({ t: 'row', left: `${i.qty} × ${i.name}`, right: baht(i.line_total), size: 'sm' });
+    if (i.note) d.push({ t: 'text', text: `   - ${i.note}`, size: 'sm' });
+  }
+  d.push({ t: 'line' }, { t: 'row', left: 'รวม', right: baht(o.subtotal), size: 'sm' });
+  if (o.discount) d.push({ t: 'row', left: 'ส่วนลด', right: '-' + baht(o.discount), size: 'sm' });
+  d.push({ t: 'row', left: 'ยอดสุทธิ', right: baht(o.total), size: 'lg', bold: true },
+    { t: 'row', left: 'ชำระโดย', right: PAY[o.payment_method], size: 'sm' });
+  if (o.payment_account_name) d.push({ t: 'text', text: o.payment_account_name, size: 'sm', align: 'right' });
+  if (o.payment_method === 'cash') {
+    d.push({ t: 'row', left: 'รับเงิน', right: baht(o.cash_received), size: 'sm' }, { t: 'row', left: 'เงินทอน', right: baht(o.change_amount), size: 'sm' });
+  }
+  d.push({ t: 'line' }, { t: 'text', text: `พนักงาน: ${o.staff_name || '-'}`, size: 'sm', align: 'center' },
+    { t: 'text', text: 'ขอบคุณที่ใช้บริการ', size: 'sm', align: 'center' });
+  return d;
+}
+
+/**
+ * จุดสั่งพิมพ์เดียวของระบบ
+ * - เครื่องนี้ตั้งพิมพ์ตรง (Bluetooth/USB): ส่ง docs ไปเครื่องพิมพ์ความร้อนทันที ไม่มีหน้าต่างถาม
+ * - ไม่ได้ตั้ง: เปิดหน้าต่างพิมพ์ของเบราว์เซอร์ด้วย html เหมือนเดิม
+ * คืน true ถ้าส่งพิมพ์สำเร็จ
+ */
+async function outputPrint({ html, docs }) {
+  if (!directMode()) {
+    document.getElementById('print-area').innerHTML = html;
+    window.print();
+    return true;
+  }
+  if (!directReady()) await autoReconnect();
+  if (!directReady()) {
+    toast('เครื่องพิมพ์ยังไม่เชื่อมต่อ — กด 🖨 ที่แถบด้านบนเพื่อเชื่อมต่อ', true);
+    return false;
+  }
+  try {
+    await printDocs(docs);
+    return true;
+  } catch (e) {
+    fail(new Error(`พิมพ์ไม่สำเร็จ: ${e.message}`));
+    return false;
+  }
+}
+
 function printReceipt(o) {
-  document.getElementById('print-area').innerHTML = receiptHTML(o);
-  window.print();
+  return outputPrint({ html: receiptHTML(o), docs: [receiptDoc(o)] });
 }
 
 // ---------- ใบสั่งอาหารแยกตามครัว ----------
@@ -452,26 +595,40 @@ function kitchenTicketHTML(o, g, { index, count, kind = 'order' } = {}) {
   </div>`;
 }
 
-function printHTML(html) {
-  document.getElementById('print-area').innerHTML = html;
-  window.print();
+/** ใบสั่งอาหาร 1 ครัว สำหรับเครื่องพิมพ์ความร้อน (ตัวใหญ่ ไม่มีราคา) */
+function kitchenDoc(o, g, { index, count, kind = 'order' } = {}) {
+  const d = [{ t: 'box', text: g.kitchen, size: 'xl' }];
+  if (kind === 'void') d.push({ t: 'text', text: '✕ ยกเลิก ✕', size: 'xl', bold: true, align: 'center' });
+  d.push({ t: 'text', text: `${o.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน'}${o.table_no ? ' · โต๊ะ ' + o.table_no : ''}`, size: 'lg', bold: true, align: 'center' },
+    { t: 'row', left: `บิล ${o.order_no.slice(-4)} · ${o.created_at.slice(11, 16)}`, right: count ? `ใบ ${index + 1}/${count}` : '', size: 'sm' });
+  if (kind === 'order' && o.status === 'void') d.push({ t: 'text', text: '*** ยกเลิกบิล ***', bold: true, align: 'center' });
+  d.push({ t: 'line' });
+  for (const i of g.items) d.push({ t: 'item', qty: i.qty, name: i.name, note: i.note });
+  d.push({ t: 'line' }, { t: 'text', text: `รวม ${g.qty} ที่ · ${o.staff_name || ''}`, size: 'sm', align: 'center' });
+  return d;
 }
 
 /** พิมพ์ใบสั่งที่เครื่องนี้ — only: ชื่อครัวที่ต้องการ (ไม่ใส่ = ทุกครัว) */
 function printKitchenTickets(o, only) {
   const groups = kitchenGroups(o);
   const pick = only ? groups.filter((g) => only.includes(g.kitchen)) : groups;
-  if (!pick.length) return;
-  printHTML(pick.map((g) => kitchenTicketHTML(o, g, { index: groups.indexOf(g), count: groups.length })).join(''));
+  if (!pick.length) return Promise.resolve(false);
+  const opts = (g) => ({ index: groups.indexOf(g), count: groups.length });
+  return outputPrint({
+    html: pick.map((g) => kitchenTicketHTML(o, g, opts(g))).join(''),
+    docs: pick.map((g) => kitchenDoc(o, g, opts(g))),
+  });
 }
 
-/** แปลงใบงานที่เครื่องครัวรับมา (จาก claim) เป็น HTML พิมพ์ */
-function claimedTicketsHTML(tickets) {
-  return tickets.map((t) => {
+/** ใบงานที่เครื่องครัวรับมา (จาก claim) → { html, docs } สำหรับ outputPrint */
+function claimedTicketsPrint(tickets) {
+  const parts = tickets.map((t) => {
     const o = t.order;
     const items = o.items.filter((i) => i.kitchen_id === t.kitchen_id);
-    return kitchenTicketHTML(o, { kitchen: t.kitchen_name, items, qty: items.reduce((s, i) => s + i.qty, 0) }, { kind: t.kind });
-  }).join('');
+    const g = { kitchen: t.kitchen_name, items, qty: items.reduce((s, i) => s + i.qty, 0) };
+    return { html: kitchenTicketHTML(o, g, { kind: t.kind }), doc: kitchenDoc(o, g, { kind: t.kind }) };
+  });
+  return { html: parts.map((x) => x.html).join(''), docs: parts.map((x) => x.doc) };
 }
 
 // ตั้งค่าเฉพาะเครื่อง: พิมพ์ใบสั่งครัวอัตโนมัติหลังคิดเงิน (ค่าเริ่มต้น: เปิด)
@@ -682,7 +839,7 @@ async function renderStation(view) {
         }).join('')}</tbody></table>` : '<div class="muted">ยังไม่มีใบสั่งวันนี้</div>';
       list.querySelectorAll('[data-reprint]').forEach((b) => (b.onclick = () => {
         const t = rows.find((x) => x.id === Number(b.dataset.reprint));
-        printHTML(claimedTicketsHTML([t]));
+        outputPrint(claimedTicketsPrint([t]));
       }));
     } catch { /* แสดงรายการไม่ได้ชั่วคราว */ }
   };
@@ -690,13 +847,19 @@ async function renderStation(view) {
   // รับงานที่รอพิมพ์ทั้งหมดของครัว แล้วพิมพ์รวดเดียว (1 ใบต่อบิล ขึ้นหน้าใหม่ทุกใบ)
   const claim = async () => {
     if (stopped || busy) return;
+    // พิมพ์ตรงแต่เครื่องพิมพ์ยังไม่เชื่อมต่อ: ห้ามรับงาน (รับแล้วถือว่าพิมพ์แล้ว ใบจะหาย)
+    if (directMode() && !directReady() && !(await autoReconnect())) {
+      view.querySelector('#st-info').textContent = '⚠ เครื่องพิมพ์ยังไม่เชื่อมต่อ — ยังไม่รับใบสั่ง กด 🖨 ด้านบนเพื่อเชื่อมต่อ';
+      return;
+    }
     busy = true;
     try {
       const tickets = await api(`/kitchens/${k.id}/claim`, { method: 'POST', body: {} });
       view.querySelector('#st-info').textContent = `ตรวจล่าสุด ${new Date().toLocaleTimeString('th-TH')} · ใบสั่งใหม่จะพิมพ์อัตโนมัติ`;
       if (tickets.length) {
         beep();
-        printHTML(claimedTicketsHTML(tickets));
+        const ok = await outputPrint(claimedTicketsPrint(tickets));
+        if (!ok) toast(`พิมพ์ใบสั่ง ${tickets.length} ใบไม่สำเร็จ — กด "🖨 ซ้ำ" ในรายการ`, true);
         drawList();
       }
     } catch (e) {
@@ -730,9 +893,11 @@ async function renderStation(view) {
   });
 
   view.querySelector('#st-change').onclick = () => { stationPref.set(null); render(); };
-  view.querySelector('#st-test').onclick = () => printHTML(kitchenTicketHTML(
-    { order_type: 'dine_in', table_no: 'ทดสอบ', order_no: '0000', created_at: '0000-00-00 ' + new Date().toTimeString().slice(0, 5), staff_name: 'ทดสอบเครื่องพิมพ์' },
-    { kitchen: k.name, items: [{ qty: 1, name: 'ทดสอบการพิมพ์', note: 'ถ้าเห็นใบนี้ เครื่องพิมพ์พร้อมแล้ว' }], qty: 1 }));
+  view.querySelector('#st-test').onclick = () => {
+    const o = { order_type: 'dine_in', table_no: 'ทดสอบ', order_no: '0000', created_at: '0000-00-00 ' + new Date().toTimeString().slice(0, 5), staff_name: 'ทดสอบเครื่องพิมพ์' };
+    const g = { kitchen: k.name, items: [{ qty: 1, name: 'ทดสอบการพิมพ์', note: 'ถ้าเห็นใบนี้ เครื่องพิมพ์พร้อมแล้ว' }], qty: 1 };
+    outputPrint({ html: kitchenTicketHTML(o, g), docs: [kitchenDoc(o, g)] });
+  };
 
   drawList();
   loop();
@@ -1093,6 +1258,7 @@ async function renderReports(view, value) {
 
 // ---------- boot ----------
 (async () => {
+  autoReconnect(); // เครื่องพิมพ์ USB ที่เคยอนุญาตไว้: เชื่อมต่อเองโดยไม่ต้องกด
   try { state.user = await api('/me'); } catch { state.user = null; }
   render();
 })();
