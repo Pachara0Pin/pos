@@ -17,6 +17,8 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
 }
 * { box-sizing: border-box; }
+/* hidden ต้องชนะ display ของ class (.row / .btn / .seg ใช้ flex) */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
   font-family: 'Sarabun', system-ui, sans-serif;
@@ -326,3 +328,23 @@ button, a, .menu-tile, .cat { touch-action: manipulation; -webkit-tap-highlight-
 .tb-preview { display: grid; gap: 6px; max-width: 320px; margin: 4px auto; }
 .tb-cell { border: 1.5px solid var(--border); border-radius: 8px; padding: 8px 4px; text-align: center; font-size: 13px; background: var(--surface-2); }
 @media (hover: none) { .table-tile:hover { border-color: var(--border); } .table-tile.busy:hover { border-color: #b8462e; } }
+
+/* ---------- หน้าเริ่มขาย: ทานที่ร้าน / กลับบ้าน ---------- */
+.start-pane { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; max-width: 720px; margin: 8vh auto 0; }
+.start-btn { display: grid; gap: 8px; justify-items: center; padding: 40px 16px; border-radius: 22px; border: 0; color: #fff; box-shadow: var(--shadow); }
+.start-btn .sb-icon { font-size: 56px; line-height: 1; }
+.start-btn .sb-title { font-size: 30px; font-weight: 700; }
+.start-btn .sb-sub { font-size: 15px; opacity: .9; }
+.start-btn.dine { background: #b8462e; }
+.start-btn.take { background: #2f7d5b; }
+.start-btn:active { transform: scale(.98); }
+.pos-bar { margin-bottom: 12px; }
+.mode-chip { font-weight: 600; padding: 6px 12px; border-radius: 99px; white-space: nowrap; }
+.mode-chip.dine { background: #fbe9e5; color: #b8462e; }
+.mode-chip.take { background: #e3f3ea; color: #2f7d5b; }
+.pane-seg button:disabled { opacity: .45; }
+.sent-right { display: inline-flex; align-items: center; gap: 8px; }
+button.mini { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); font-weight: 700; color: var(--danger); }
+.stepper.big button { width: 52px; height: 52px; font-size: 24px; }
+.stepper.big span { font-size: 28px; min-width: 48px; }
+@media (max-width: 700px) { .start-pane { grid-template-columns: 1fr; margin-top: 16px; } }

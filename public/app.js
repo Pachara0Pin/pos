@@ -1,9 +1,9 @@
 // ===== ระบบ POS ร้านอาหาร (frontend) =====
-import { backend, watchKitchenTickets } from './backend.js?v=202612071917';
+import { backend, watchKitchenTickets } from './backend.js?v=202612071928';
 import {
   printerSettings, printerStatus, onPrinterChange, directMode, directReady, autoReconnect, printDocs,
   connectBluetooth, connectUsb, disconnectPrinter, renderDoc, support as printerSupport,
-} from './printer.js?v=202612071917';
+} from './printer.js?v=202612071928';
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
@@ -17,7 +17,8 @@ const state = {
   cart: [], // { menu_item_id, name, price, qty, note }
   orderType: 'dine_in',
   tableNo: '',
-  posPane: 'menu',   // 'menu' | 'tables'
+  posMode: null,     // null = หน้าเริ่ม (เลือกทานที่ร้าน/กลับบ้าน) | 'dine_in' | 'takeaway'
+  posPane: 'start',  // 'start' | 'menu' | 'tables'
   tables: [],        // ผังโต๊ะ + สถานะบิล
   table: null,       // โต๊ะที่เลือกอยู่ { id, name }
   tableBill: null,   // บิลที่เปิดอยู่ของโต๊ะที่เลือก (null = ยังไม่มี)
@@ -277,11 +278,17 @@ const cartTotal = () => round2(Math.max(cartSubtotal() - Math.min(state.discount
 async function renderPOS(view) {
   view.innerHTML = `<div class="pos">
     <section class="pos-menu">
-      <div class="row" style="margin-bottom:12px">
-        <div class="seg pane-seg"><button data-pane="menu">🍽 เมนู</button><button data-pane="tables">🪑 ผังโต๊ะ <span id="busy-count"></span></button></div>
-        <input class="input" id="menu-search" placeholder="ค้นหาเมนู..." value="${esc(state.search)}" style="max-width:260px">
+      <div class="row pos-bar" id="pos-bar">
+        <button class="btn sm" id="pos-back">← เริ่มใหม่</button>
+        <span class="mode-chip" id="mode-chip"></span>
+        <div class="seg pane-seg" id="pane-seg"><button data-pane="tables">🪑 ผังโต๊ะ <span id="busy-count"></span></button><button data-pane="menu">🍽 เมนู</button></div>
+        <input class="input" id="menu-search" placeholder="ค้นหาเมนู..." value="${esc(state.search)}" style="max-width:240px">
         <span class="spacer"></span>
         ${state.user.role === 'admin' ? '<button class="btn sm" id="edit-tables" hidden>✏ จัดการโต๊ะ</button>' : ''}
+      </div>
+      <div id="pane-start" class="start-pane">
+        <button class="start-btn dine" id="start-dine"><span class="sb-icon">🍽</span><span class="sb-title">ทานที่ร้าน</span><span class="sb-sub">เลือกโต๊ะ → สั่งอาหาร → เช็คบิลทีหลัง</span></button>
+        <button class="start-btn take" id="start-take"><span class="sb-icon">🛍</span><span class="sb-title">กลับบ้าน</span><span class="sb-sub">เลือกเมนู → จ่ายเงินทันที</span></button>
       </div>
       <div id="pane-menu"><div class="cats" id="cats"></div>
         <div class="menu-grid" id="menu-grid"><div class="muted">กำลังโหลด...</div></div></div>
@@ -292,7 +299,10 @@ async function renderPOS(view) {
   view.querySelector('#menu-search').oninput = (e) => { state.search = e.target.value; drawMenu(); };
   view.querySelectorAll('[data-pane]').forEach((b) => (b.onclick = () => setPane(b.dataset.pane)));
   view.querySelector('#edit-tables')?.addEventListener('click', tablesModal);
-  setPane(state.posPane);
+  view.querySelector('#start-dine').onclick = () => startMode('dine_in');
+  view.querySelector('#start-take').onclick = () => startMode('takeaway');
+  view.querySelector('#pos-back').onclick = backToStart;
+  setPane(state.posMode ? state.posPane : 'start');
   drawCart();
   // อัปเดตสถานะโต๊ะเป็นระยะ (หลายเครื่องเห็นตรงกัน)
   const timer = setInterval(() => { if (document.visibilityState === 'visible') refreshTables(); }, 15000);
@@ -313,15 +323,48 @@ async function renderPOS(view) {
 // ---------- ผังโต๊ะ ----------
 function setPane(pane) {
   state.posPane = pane;
-  document.querySelectorAll('[data-pane]').forEach((b) => b.classList.toggle('active', b.dataset.pane === pane));
   const menu = document.getElementById('pane-menu');
   if (!menu) return;
+  document.getElementById('pane-start').hidden = pane !== 'start';
   menu.hidden = pane !== 'menu';
   document.getElementById('pane-tables').hidden = pane !== 'tables';
+  syncPosBar();
+  if (pane === 'tables') refreshTables();
+}
+
+/** แถบด้านบนของหน้าขาย: บอกว่าอยู่โหมดไหน / โต๊ะไหน */
+function syncPosBar() {
+  const bar = document.getElementById('pos-bar');
+  if (!bar) return;
+  const pane = state.posPane;
+  bar.hidden = pane === 'start';
+  const dine = state.posMode === 'dine_in';
+  document.getElementById('mode-chip').innerHTML = dine
+    ? `🍽 ทานที่ร้าน${state.table ? ` · <b>${esc(state.table.name)}</b>` : ''}` : '🛍 กลับบ้าน';
+  document.getElementById('mode-chip').className = 'mode-chip ' + (dine ? 'dine' : 'take');
+  document.getElementById('pane-seg').hidden = !dine;
+  document.querySelectorAll('[data-pane]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.pane === pane);
+    if (b.dataset.pane === 'menu') b.disabled = dine && !state.table; // ทานที่ร้าน: เลือกโต๊ะก่อน
+  });
   document.getElementById('menu-search').hidden = pane !== 'menu';
   const edit = document.getElementById('edit-tables');
   if (edit) edit.hidden = pane !== 'tables';
-  if (pane === 'tables') refreshTables();
+}
+
+function startMode(mode) {
+  state.posMode = mode;
+  state.orderType = mode;
+  state.table = null; state.tableBill = null; state.cart = []; state.discount = 0;
+  setPane(mode === 'dine_in' ? 'tables' : 'menu');
+  drawCart(); drawMenu();
+}
+
+async function backToStart({ ask = true } = {}) {
+  if (ask && state.cart.length && !(await confirmBox(`ยังมีรายการที่ยังไม่${state.table ? 'ส่งครัว' : 'จ่ายเงิน'} ${state.cart.length} รายการ — ล้างแล้วกลับหน้าเริ่ม?`, 'ล้างและกลับ'))) return;
+  state.posMode = null; state.table = null; state.tableBill = null; state.cart = []; state.discount = 0;
+  setPane('start');
+  drawCart(); drawMenu(); drawTableMap();
 }
 
 const minutesSince = (iso) => (iso ? Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000)) : 0);
@@ -366,6 +409,7 @@ async function selectTable(id) {
   if (state.table?.id !== id && state.cart.length && !(await confirmBox(`ย้ายรายการที่ยังไม่ส่งครัว (${state.cart.length} รายการ) ไป ${t.name}?`, 'ย้าย'))) return;
   state.table = { id: t.id, name: t.name };
   state.tableBill = null;
+  state.posMode = 'dine_in';
   state.orderType = 'dine_in';
   state.discount = 0;
   setPane('menu');
@@ -388,6 +432,7 @@ async function refreshTableBill() {
 async function leaveTable() {
   if (state.cart.length && !(await confirmBox('ยังมีรายการที่ยังไม่ส่งครัว — ออกจากโต๊ะและล้างรายการเหล่านี้?', 'ออกจากโต๊ะ'))) return;
   state.table = null; state.tableBill = null; state.cart = []; state.discount = 0;
+  setPane('tables');
   drawCart(); drawMenu(); drawTableMap();
 }
 
@@ -425,6 +470,65 @@ async function sendToKitchen(btn) {
   }
 }
 
+// ลด/ลบจานที่ส่งครัวแล้ว (บิลยังไม่เช็คบิล) — ครัวได้ใบยกเลิก, บันทึกประวัติว่าใครลด
+function reduceModal(item) {
+  if (!item) return;
+  let n = 1;
+  const requestId = newRequestId(); // กดซ้ำ/ลองใหม่ ใช้รหัสเดิม = ไม่ลดซ้ำ
+  openModal(`<h3>ลด / ลบ: ${esc(item.name)}</h3>
+    <div class="muted">สั่งแล้ว ${item.qty} ที่${item.note ? ` · ${esc(item.note)}` : ''}${item.kitchen_name ? ` — ครัว${esc(item.kitchen_name)}จะได้ใบแจ้งยกเลิก` : ''}</div>
+    <div class="row" style="justify-content:center;gap:16px">
+      <div class="stepper big"><button id="rd-dec" aria-label="ลดจำนวน">−</button><span id="rd-n">1</span><button id="rd-inc" aria-label="เพิ่มจำนวน">+</button></div>
+    </div>
+    <div class="row"><button class="btn" data-close>ยกเลิก</button><span class="spacer"></span>
+      ${item.qty > 1 ? `<button class="btn danger" id="rd-all">ลบทั้งหมด (${item.qty})</button>` : ''}
+      <button class="btn primary" id="rd-ok">ลด 1 ที่</button></div>`, {
+    onMount: (m) => {
+      const upd = () => {
+        m.querySelector('#rd-n').textContent = n;
+        m.querySelector('#rd-ok').textContent = n === item.qty ? `ลบจานนี้ (${n})` : `ลด ${n} ที่`;
+      };
+      m.querySelector('#rd-dec').onclick = () => { n = Math.max(1, n - 1); upd(); };
+      m.querySelector('#rd-inc').onclick = () => { n = Math.min(item.qty, n + 1); upd(); };
+      const go = async (qty, btn) => {
+        btn.disabled = true;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const res = await api(`/order-items/${item.id}/reduce`, { body: { qty, request_id: requestId }, timeout: 45000 });
+            closeModal();
+            const { cancelled, ...order } = res;
+            if (order.status === 'void') {
+              toast(`ลบรายการสุดท้ายแล้ว — ${state.table?.name || 'โต๊ะ'} ว่าง`);
+              state.table = null; state.tableBill = null; state.cart = [];
+              setPane('tables'); drawCart(); drawMenu();
+            } else {
+              state.tableBill = order;
+              drawCart();
+              toast(`ลด ${qty} × ${item.name} แล้ว`);
+            }
+            refreshTables();
+            // ใบยกเลิก: ครัวที่พิมพ์ที่เครื่องคิดเงิน พิมพ์ที่นี่ (ครัวที่มีเครื่องประจำครัวได้รับจากคิวเอง)
+            if (cancelled && cancelled.kitchen_id && !cancelled.station && autoKitchenPrint.get()) {
+              const o = { ...order, table_no: order.table_no };
+              const g = { kitchen: cancelled.kitchen_name, items: [{ qty: cancelled.qty, name: cancelled.name, note: cancelled.note }], qty: cancelled.qty };
+              outputPrint({ html: kitchenTicketHTML(o, g, { kind: 'void' }), docs: [kitchenDoc(o, g, { kind: 'void' })] });
+            }
+            return;
+          } catch (e) {
+            if (e.retryable && attempt < 2) { await sleep(1500); continue; }
+            btn.disabled = false;
+            fail(e.retryable ? new Error('ลดรายการไม่สำเร็จเพราะเน็ตมีปัญหา — กดอีกครั้งได้ จะไม่ลดซ้ำ') : e);
+            return;
+          }
+        }
+      };
+      m.querySelector('#rd-ok').onclick = (e) => go(n, e.currentTarget);
+      m.querySelector('#rd-all')?.addEventListener('click', (e) => go(item.qty, e.currentTarget));
+      upd();
+    },
+  });
+}
+
 const tableTotal = () => (state.tableBill ? round2(state.tableBill.subtotal - Math.min(state.discount, state.tableBill.subtotal)) : 0);
 
 // เช็คบิลโต๊ะ (เรียกซ้ำได้ ไม่คิดเงินซ้ำ)
@@ -436,8 +540,8 @@ async function payTable(extra, btn) {
   for (let attempt = 0; ; attempt++) {
     try {
       const order = await api(`/orders/${bill.id}/pay`, { body: { discount: state.discount, ...extra }, timeout: 45000 });
-      state.table = null; state.tableBill = null; state.discount = 0;
-      drawCart(); refreshTables();
+      backToStart({ ask: false });
+      refreshTables();
       receiptModal(order, { fresh: true, kitchenAlreadySent: true });
       return;
     } catch (e) {
@@ -491,6 +595,13 @@ function drawCart() {
           <div class="nt">${l.note ? '📝 ' + esc(l.note) + ' · ' : ''}<button class="link" data-note="${i}">${l.note ? 'แก้หมายเหตุ' : '+ หมายเหตุ'}</button></div>
         </div>`).join('') : '';
 
+  if (!state.posMode || (state.posMode === 'dine_in' && !t)) {
+    // ---- ยังไม่ได้เลือกโหมด / ทานที่ร้านแต่ยังไม่เลือกโต๊ะ ----
+    el.innerHTML = `<div class="cart-head"><h3>รายการสั่ง</h3></div>
+      <div class="cart-items"><div class="cart-empty">${state.posMode ? '🪑 เลือกโต๊ะจากผังทางซ้าย' : 'เลือก <b>ทานที่ร้าน</b> หรือ <b>กลับบ้าน</b> ก่อน'}</div></div>`;
+    syncPosBar();
+    return;
+  }
   if (t) {
     // ---- โหมดโต๊ะ: บิลค้าง + รายการใหม่ ----
     const sentQty = bill ? bill.items.reduce((s2, i) => s2 + i.qty, 0) : 0;
@@ -501,7 +612,8 @@ function drawCart() {
       </div>
       <div class="cart-items">
         ${bill ? `<div class="sent-head">สั่งแล้ว (${sentQty})</div>
-          ${bill.items.map((i) => `<div class="sent-line"><span>${i.qty} × ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ''}</span><span class="num">${baht(i.line_total)}</span></div>`).join('')}` : ''}
+          ${bill.items.map((i) => `<div class="sent-line"><span>${i.qty} × ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ''}</span>
+            <span class="sent-right"><span class="num">${baht(i.line_total)}</span><button class="mini" data-reduce="${i.id}" title="ลด/ลบ ${esc(i.name)}" aria-label="ลด ${esc(i.name)}">−</button></span></div>`).join('')}` : ''}
         ${state.cart.length ? `<div class="sent-head new">รายการใหม่ — ยังไม่ส่งครัว</div>${newLines}` : (bill ? '' : '<div class="cart-empty">แตะเมนูทางซ้ายเพื่อเพิ่มรายการ</div>')}
       </div>
       <div class="cart-foot">
@@ -521,21 +633,17 @@ function drawCart() {
         : '<div class="muted" style="text-align:center">ยังไม่มีรายการ</div>'}
       </div>`;
     el.querySelector('#leave-table').onclick = leaveTable;
+    el.querySelectorAll('[data-reduce]').forEach((b) => (b.onclick = () => reduceModal(bill.items.find((i) => i.id === Number(b.dataset.reduce)))));
     el.querySelector('#send-kitchen')?.addEventListener('click', (e) => sendToKitchen(e.currentTarget));
     el.querySelector('#btn-discount')?.addEventListener('click', discountModal);
     el.querySelector('#print-check')?.addEventListener('click', () => printReceipt({ ...bill, discount: Math.min(state.discount, bill.subtotal), total: tableTotal(), payment_method: null, status: 'open' }));
     el.querySelector('#pay-cash')?.addEventListener('click', () => cashModal(tableTotal(), payTable));
     el.querySelector('#pay-qr')?.addEventListener('click', () => qrModal(null, tableTotal(), payTable));
   } else {
-    // ---- ขายด่วน (ไม่ผูกโต๊ะ): คิดเงินทันทีเหมือนเดิม ----
+    // ---- กลับบ้าน: เลือกเมนูแล้วจ่ายเงินทันที ----
     el.innerHTML = `
       <div class="cart-head">
-        <div class="row"><h3>รายการสั่ง</h3><span class="spacer"></span>${state.cart.length ? '<button class="btn sm danger" id="clear-cart">ล้าง</button>' : ''}</div>
-        <div class="seg">
-          <button data-type="dine_in" class="${state.orderType === 'dine_in' ? 'active' : ''}">🍽 ทานที่ร้าน</button>
-          <button data-type="takeaway" class="${state.orderType === 'takeaway' ? 'active' : ''}">🛍 กลับบ้าน</button>
-        </div>
-        ${state.orderType === 'dine_in' ? '<button class="btn block" id="pick-table">🪑 เลือกโต๊ะ (เช็คบิลทีหลัง)</button>' : ''}
+        <div class="row"><h3>🛍 กลับบ้าน</h3><span class="spacer"></span>${state.cart.length ? '<button class="btn sm danger" id="clear-cart">ล้าง</button>' : ''}</div>
       </div>
       <div class="cart-items">${newLines || '<div class="cart-empty">แตะเมนูทางซ้ายเพื่อเพิ่มรายการ</div>'}</div>
       <div class="cart-foot">
@@ -547,8 +655,6 @@ function drawCart() {
           <button class="btn primary lg" id="pay-qr" ${state.cart.length ? '' : 'disabled'}>📱 สแกน QR</button>
         </div>
       </div>`;
-    el.querySelectorAll('[data-type]').forEach((b) => (b.onclick = () => { state.orderType = b.dataset.type; drawCart(); }));
-    el.querySelector('#pick-table')?.addEventListener('click', () => setPane('tables'));
     el.querySelector('#clear-cart')?.addEventListener('click', async () => { if (await confirmBox('ล้างรายการทั้งหมด?', 'ล้าง')) resetCart(); });
     el.querySelector('#btn-discount').onclick = discountModal;
     el.querySelector('#pay-cash').onclick = () => cashModal();
@@ -561,6 +667,7 @@ function drawCart() {
     drawCart(); drawMenu();
   }));
   el.querySelectorAll('[data-note]').forEach((b) => (b.onclick = () => noteModal(Number(b.dataset.note))));
+  syncPosBar();
 }
 
 function resetCart() {
@@ -616,7 +723,7 @@ async function submitOrder(extra, btn) {
     try {
       const order = await api('/orders', { body: payload, timeout: 45000 });
       checkout = null;
-      resetCart();
+      backToStart({ ask: false });
       receiptModal(order);
       return;
     } catch (e) {
@@ -818,7 +925,8 @@ function printKitchenTickets(o, only) {
 }
 
 /** รายการในใบงานครัว: เฉพาะครัวนั้น และเฉพาะรอบที่สั่ง (บิลโต๊ะสั่งเพิ่มได้หลายรอบ) */
-const ticketItems = (t, o) => (o?.items || []).filter((i) => i.kitchen_id === t.kitchen_id && (!t.batch_id || i.batch_id === t.batch_id));
+const ticketItems = (t, o) => (Array.isArray(t.lines) && t.lines.length ? t.lines
+  : (o?.items || []).filter((i) => i.kitchen_id === t.kitchen_id && (!t.batch_id || i.batch_id === t.batch_id)));
 
 /** ใบงานที่เครื่องครัวรับมา (จาก claim) → { html, docs } สำหรับ outputPrint */
 function claimedTicketsPrint(tickets) {

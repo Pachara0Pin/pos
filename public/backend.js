@@ -1,8 +1,8 @@
 // ===== ชั้นเชื่อมต่อ Supabase =====
 // หน้าเว็บเรียก api('/menu') ฯลฯ เหมือนเดิม แต่ไฟล์นี้แปลงเป็นการเรียก Supabase โดยตรง
 // ความปลอดภัยอยู่ที่ฐานข้อมูล (Row Level Security + ฟังก์ชันใน Postgres) ไม่ใช่ที่ไฟล์นี้
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612071917';
-import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612071917';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612071928';
+import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612071928';
 
 const EMAIL_DOMAIN = 'pos.local';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -248,6 +248,8 @@ const routes = [
   }],
   // สั่งเข้าโต๊ะ + ส่งครัว (batch_id ส่งซ้ำได้ ไม่เพิ่มรายการซ้ำ)
   ['POST', /^\/tables\/(\d+)\/add$/, ([id], b, opts) => run(sb.rpc('add_to_table', { p: { ...b, table_id: Number(id) } }), { timeout: opts.timeout || 30000 })],
+  // ลด/ลบจานในบิลโต๊ะที่ยังไม่เช็คบิล (request_id ส่งซ้ำ = ไม่ลดซ้ำ) — คืนบิล + cancelled (ใบยกเลิกที่ต้องพิมพ์ที่เครื่องนี้)
+  ['POST', /^\/order-items\/(\d+)\/reduce$/, ([id], b, opts) => run(sb.rpc('reduce_table_item', { p: { ...b, item_id: Number(id) } }), { timeout: opts.timeout || 30000 })],
   // เช็คบิลโต๊ะ (เรียกซ้ำหลังจ่ายแล้ว = ได้บิลเดิม)
   ['POST', /^\/orders\/(\d+)\/pay$/, ([id], b, opts) => run(sb.rpc('pay_table', { p: { ...b, order_id: Number(id) } }), { timeout: opts.timeout || 30000 })],
 
