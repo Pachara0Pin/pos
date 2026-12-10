@@ -357,7 +357,7 @@ BEGIN
     'byAccount', COALESCE((SELECT jsonb_agg(x) FROM (SELECT payment_account_name AS key, count(*) AS orders, sum(total) AS sales FROM paid WHERE payment_method = 'qr' GROUP BY 1) x), '[]'),
     'topItems', COALESCE((SELECT jsonb_agg(x) FROM (
         SELECT i.name, sum(i.qty) AS qty, sum(i.line_total) AS sales FROM order_items i JOIN paid o ON o.id = i.order_id
-        GROUP BY i.name ORDER BY 2 DESC, 3 DESC LIMIT 15) x), '[]'),
+        GROUP BY i.name ORDER BY 2 DESC, 3 DESC, 1) x), '[]'),  -- ทุกรายการที่ขายได้ (เรียงจากขายมากสุด)
     'hourly', COALESCE((SELECT jsonb_agg(x ORDER BY x.hour) FROM (
         SELECT substr(created_at, 12, 2)::INT AS hour, count(*) AS orders, sum(total) AS sales FROM paid GROUP BY 1) x), '[]'),
     'daily', COALESCE((SELECT jsonb_agg(x ORDER BY x.date) FROM (
