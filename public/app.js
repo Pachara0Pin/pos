@@ -1,9 +1,9 @@
 // ===== ระบบ POS ร้านอาหาร (frontend) =====
-import { backend, watchKitchenTickets } from './backend.js?v=202612101401';
+import { backend, watchKitchenTickets } from './backend.js?v=202612101413';
 import {
   printerSettings, printerStatus, onPrinterChange, directMode, directReady, autoReconnect, printDocs,
   connectBluetooth, connectUsb, disconnectPrinter, renderDoc, support as printerSupport,
-} from './printer.js?v=202612101401';
+} from './printer.js?v=202612101413';
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
@@ -1606,6 +1606,7 @@ async function renderReports(view, value) {
         <div class="stat"><div class="lbl">💵 เงินสด</div><div class="val num">${baht(cash.sales)}</div><div class="muted" style="font-size:13px">${cash.orders} บิล</div></div>
         <div class="stat"><div class="lbl">📱 QR</div><div class="val num">${baht(qr.sales)}</div><div class="muted" style="font-size:13px">${qr.orders} บิล</div></div>
       </div>
+      ${kitchenSummaryHTML(r)}
       <div class="grid-2">
         <div class="card"><h3>ทานที่ร้าน / กลับบ้าน</h3>
           <table><tbody>
@@ -1627,6 +1628,26 @@ async function renderReports(view, value) {
             </tbody></table></div>` : '<div class="muted">ไม่มีข้อมูล</div>')}
       </div>`;
   } catch (e) { fail(e); }
+}
+
+/** การ์ด "ยอดตามครัว" ในหน้าสรุปยอดขาย */
+function kitchenSummaryHTML(r) {
+  const rows = r.byKitchen || [];
+  if (!rows.length) return '';
+  const total = rows.reduce((s, k) => s + Number(k.sales), 0) || 1;
+  return `<div class="card" style="margin-bottom:16px"><h3>ยอดตามครัว</h3>
+    <div class="table-wrap"><table class="kitchen-sum"><thead><tr><th>ครัว</th><th class="right">จาน/ชิ้น</th><th class="right">บิล</th><th class="right">ยอดขาย</th><th style="width:34%">สัดส่วน</th></tr></thead><tbody>
+      ${rows.map((k) => {
+        const pct = (Number(k.sales) / total) * 100;
+        return `<tr><td><b>${esc(k.kitchen)}</b><div class="muted" style="font-size:12px">${k.menus} เมนู</div></td>
+          <td class="right num">${Number(k.qty).toLocaleString('th-TH')}</td>
+          <td class="right num">${Number(k.orders).toLocaleString('th-TH')}</td>
+          <td class="right num"><b>${baht(k.sales)}</b></td>
+          <td><div class="row" style="flex-wrap:nowrap;gap:8px"><div class="bar-track" style="flex:1"><div class="bar-fill" style="width:${pct}%"></div></div><span class="num muted" style="min-width:44px;text-align:right">${pct.toFixed(0)}%</span></div></td></tr>`;
+      }).join('')}
+    </tbody></table></div>
+    <div class="muted" style="font-size:13px;margin-top:8px">ยอดตามราคาเมนู (ก่อนส่วนลดท้ายบิล)${Number(r.discount) ? ` · ส่วนลดรวม ${baht(r.discount)}` : ''} · "บิล" = จำนวนบิลที่มีรายการจากครัวนั้น</div>
+  </div>`;
 }
 
 // ---------- boot ----------

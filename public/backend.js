@@ -1,8 +1,8 @@
 // ===== ชั้นเชื่อมต่อ Supabase =====
 // หน้าเว็บเรียก api('/menu') ฯลฯ เหมือนเดิม แต่ไฟล์นี้แปลงเป็นการเรียก Supabase โดยตรง
 // ความปลอดภัยอยู่ที่ฐานข้อมูล (Row Level Security + ฟังก์ชันใน Postgres) ไม่ใช่ที่ไฟล์นี้
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612101401';
-import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612101401';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612101413';
+import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612101413';
 
 const EMAIL_DOMAIN = 'pos.local';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
