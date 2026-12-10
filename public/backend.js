@@ -1,8 +1,8 @@
 // ===== ชั้นเชื่อมต่อ Supabase =====
 // หน้าเว็บเรียก api('/menu') ฯลฯ เหมือนเดิม แต่ไฟล์นี้แปลงเป็นการเรียก Supabase โดยตรง
 // ความปลอดภัยอยู่ที่ฐานข้อมูล (Row Level Security + ฟังก์ชันใน Postgres) ไม่ใช่ที่ไฟล์นี้
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612071928';
-import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612071928';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=202612101401';
+import { promptPayPayload, normalizePromptPayId } from './promptpay.js?v=202612101401';
 
 const EMAIL_DOMAIN = 'pos.local';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -218,7 +218,7 @@ const routes = [
   }],
 
   ['GET', /^\/orders\?date=(\d{4}-\d{2}-\d{2})$/, async ([date]) => (await read(() => sb.from('orders')
-    .select('*, items:order_items(*)').like('created_at', `${date}%`).order('id', { ascending: false }))).map(sortItems)],
+    .select('*, items:order_items(*), adjustments:bill_adjustments(*)').like('created_at', `${date}%`).order('id', { ascending: false }))).map(sortItems)],
   // คิดเงิน: คำนวณราคา/เลขบิลในฐานข้อมูล (ฟังก์ชัน checkout) — ส่งซ้ำด้วย request_id เดิมได้บิลเดิม
   ['POST', /^\/orders$/, (_, b, opts) => run(sb.rpc('checkout', { p: b }), { timeout: opts.timeout || 30000 })],
   ['POST', /^\/orders\/(\d+)\/void$/, ([id]) => run(sb.rpc('void_order', { p_id: Number(id) }))],

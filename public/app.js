@@ -1,9 +1,9 @@
 // ===== ระบบ POS ร้านอาหาร (frontend) =====
-import { backend, watchKitchenTickets } from './backend.js?v=202612071928';
+import { backend, watchKitchenTickets } from './backend.js?v=202612101401';
 import {
   printerSettings, printerStatus, onPrinterChange, directMode, directReady, autoReconnect, printDocs,
   connectBluetooth, connectUsb, disconnectPrinter, renderDoc, support as printerSupport,
-} from './printer.js?v=202612071928';
+} from './printer.js?v=202612101401';
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
@@ -1226,11 +1226,13 @@ async function renderOrders(view, date = todayStr()) {
     const paid = orders.filter((o) => o.status === 'paid');
     list.innerHTML = orders.length ? `
       <div class="row" style="margin-bottom:10px"><span class="muted">${paid.length} บิล · ยอดรวม</span><b class="num">${baht(paid.reduce((s, o) => s + o.total, 0))}</b></div>
-      <table><thead><tr><th>เลขที่</th><th>เวลา</th><th>ประเภท</th><th>รายการ</th><th class="right">ยอด</th><th>ชำระ</th><th>พนักงาน</th><th></th></tr></thead>
+      <table class="bills"><thead><tr><th>เลขที่</th><th>เวลา</th><th>ประเภท</th><th>รายการที่สั่ง</th><th class="right">ยอด</th><th>ชำระ</th><th>พนักงาน</th><th></th></tr></thead>
       <tbody>${orders.map((o) => `<tr class="${o.status === 'void' ? 'void' : ''}">
-        <td>${esc(o.order_no)}</td><td>${esc(o.created_at.slice(11, 16))}</td>
+        <td>${esc(o.order_no.slice(-4))}</td><td>${esc(o.created_at.slice(11, 16))}</td>
         <td>${ORDER_TYPE[o.order_type]}${o.table_no ? ' · ' + esc(tableLabel(o.table_no)) : ''}</td>
-        <td>${o.items.reduce((s, i) => s + i.qty, 0)}</td>
+        <td class="bill-items">${o.items.map((i) => `<div class="bi"><span><b>${i.qty}×</b> ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ''}</span><span class="num muted">${baht(i.line_total)}</span></div>`).join('')}
+          ${(o.adjustments || []).map((a) => `<div class="bi adj"><span>− ลด ${a.qty}× ${esc(a.item_name)} <span class="muted">· ${esc(a.staff_name || '')} ${esc(a.created_at.slice(11, 16))}</span></span><span class="num">−${baht(a.amount)}</span></div>`).join('')}
+          ${o.discount ? `<div class="bi adj"><span>ส่วนลดท้ายบิล</span><span class="num">−${baht(o.discount)}</span></div>` : ''}</td>
         <td class="right num">${baht(o.total)}</td><td>${o.status === 'open' ? '<span class="kbadge wait">🪑 เปิดอยู่</span>' : PAY[o.payment_method] || '—'}</td><td>${esc(o.staff_name || '')}</td>
         <td class="row" style="flex-wrap:nowrap"><button class="btn sm" data-view="${o.id}">ดู</button>
           ${isAdmin && (o.status === 'paid' || o.status === 'open') ? `<button class="btn sm danger" data-void="${o.id}">ยกเลิกบิล</button>` : ''}</td></tr>`).join('')}

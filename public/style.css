@@ -348,3 +348,10 @@ button.mini { width: 30px; height: 30px; border-radius: 8px; border: 1px solid v
 .stepper.big button { width: 52px; height: 52px; font-size: 24px; }
 .stepper.big span { font-size: 28px; min-width: 48px; }
 @media (max-width: 700px) { .start-pane { grid-template-columns: 1fr; margin-top: 16px; } }
+
+/* ---------- หน้าบิล: รายการที่สั่งในแต่ละบิล ---------- */
+table.bills td { vertical-align: top; }
+.bill-items { min-width: 260px; }
+.bill-items .bi { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; padding: 1px 0; }
+.bill-items .bi.adj { color: var(--danger); font-size: 13px; }
+tr.void .bill-items .bi { text-decoration: line-through; }
